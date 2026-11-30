@@ -1,3 +1,5 @@
+#include <atomic>
+
 #include "d3d11_device.h"
 #include "d3d11_buffer.h"
 #include "d3d11_resource.h"
@@ -57,10 +59,19 @@ namespace dxvk {
       auto formatInfo = pDevice->LookupFormat(pDesc->Format, texture->GetFormatMode());
 
       DxvkImageViewCreateInfo viewInfo;
-      viewInfo.format  = formatInfo.Format;
+      viewInfo.format  = texture->RemapViewFormat(formatInfo.Format);
       viewInfo.aspect  = formatInfo.Aspect;
-      viewInfo.swizzle = formatInfo.Swizzle;
+      viewInfo.swizzle = texture->RemapViewSwizzle(formatInfo.Swizzle, VK_IMAGE_USAGE_STORAGE_BIT);
       viewInfo.usage   = VK_IMAGE_USAGE_STORAGE_BIT;
+
+      if (texture->IsBgraUavRemapped()) {
+        static std::atomic<uint32_t> s_uavLogCount { 0 };
+        if (s_uavLogCount.fetch_add(1) < 24) {
+          Logger::warn(str::format(
+            "D3D11UAV: remapped texture view DxgiFmt=", pDesc->Format,
+            ", VkFmt=", viewInfo.format));
+        }
+      }
 
       switch (pDesc->ViewDimension) {
         case D3D11_UAV_DIMENSION_TEXTURE1D:

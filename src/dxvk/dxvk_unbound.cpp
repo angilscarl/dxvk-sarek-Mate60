@@ -55,6 +55,7 @@ namespace dxvk {
     info.usePixelCoord  = VK_FALSE;
     info.nonSeamless    = VK_FALSE;
     
+    if (dev->isVortek()) Logger::info("Vortek: create dummy sampler begin");
     return dev->createSampler(info);
   }
   
@@ -68,14 +69,16 @@ namespace dxvk {
                     | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
                     | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
                     | VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT
-                    | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT
-                    | VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT;
+                    | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT;
+    if (dev->features().extTransformFeedback.transformFeedback)
+      info.usage |= VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT;
     info.stages     = VK_PIPELINE_STAGE_TRANSFER_BIT
                     | dev->getShaderPipelineStages();
     info.access     = VK_ACCESS_UNIFORM_READ_BIT
                     | VK_ACCESS_SHADER_READ_BIT
                     | VK_ACCESS_SHADER_WRITE_BIT;
     
+    if (dev->isVortek()) Logger::info("Vortek: create dummy buffer begin");
     return dev->createBuffer(info,
       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
   }

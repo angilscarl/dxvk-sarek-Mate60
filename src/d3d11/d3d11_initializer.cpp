@@ -1,3 +1,7 @@
+#include "d3d11_bc.h"
+
+#include "d3d11_bgra.h"
+
 #include <cstring>
 
 #include "d3d11_device.h"
@@ -9,7 +13,8 @@ namespace dxvk {
           D3D11Device*                pParent)
   : m_parent(pParent),
     m_device(pParent->GetDXVKDevice()),
-    m_context(m_device->createContext()) {
+    m_context(m_device->createContext()),
+    m_staging(m_device, 4ull << 20) {
     m_context->beginRecording(
       m_device->createCommandList());
   }
@@ -117,8 +122,6 @@ namespace dxvk {
   void D3D11Initializer::InitDeviceLocalTexture(
           D3D11CommonTexture*         pTexture,
     const D3D11_SUBRESOURCE_DATA*     pInitialData) {
-    std::lock_guard<dxvk::mutex> lock(m_mutex);
-
     Rc<DxvkImage> image = pTexture->GetImage();
 
     auto mapMode = pTexture->GetMapMode();
@@ -140,31 +143,64 @@ namespace dxvk {
           VkExtent3D mipLevelExtent = pTexture->MipLevelExtent(level);
 
           if (mapMode != D3D11_COMMON_TEXTURE_MAP_MODE_STAGING) {
-            m_transferCommands += 1;
-            m_transferMemory   += pTexture->GetSubresourceLayout(formatInfo->aspectMask, id).Size;
-
             VkImageSubresourceLayers subresourceLayers;
             subresourceLayers.aspectMask     = formatInfo->aspectMask;
             subresourceLayers.mipLevel       = level;
             subresourceLayers.baseArrayLayer = layer;
             subresourceLayers.layerCount     = 1;
 
-            if (formatInfo->aspectMask != (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {
-              m_context->uploadImage(
-                image, subresourceLayers,
-                pInitialData[id].pSysMem,
-                pInitialData[id].SysMemPitch,
-                pInitialData[id].SysMemSlicePitch);
-            } else {
-              m_context->updateDepthStencilImage(
-                image, subresourceLayers,
-                VkOffset2D { mipLevelOffset.x,     mipLevelOffset.y      },
-                VkExtent2D { mipLevelExtent.width, mipLevelExtent.height },
-                pInitialData[id].pSysMem,
-                pInitialData[id].SysMemPitch,
-                pInitialData[id].SysMemSlicePitch,
-                packedFormat);
+            const auto& data = pInitialData[id];
+            const bool decodeBc = pTexture->IsBcDecoded();
+            const bool swapBgra = pTexture->IsBgraUavRemapped() && formatInfo->elementSize == 4;
+            const bool depthStencil = formatInfo->aspectMask
+              == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
+            DxvkBufferSlice slice;
+
+            if (decodeBc || swapBgra) {
+              const VkDeviceSize size = util::computeImageDataSize(image->info().format, mipLevelExtent);
+              {
+                std::lock_guard<dxvk::mutex> lock(m_stagingMutex);
+                slice = m_staging.alloc(CACHE_LINE_SIZE, size);
+              }
+
+              if (decodeBc) {
+                DecodeBc(slice.mapPtr(0), data.pSysMem, data.SysMemPitch,
+                  mipLevelExtent.width, mipLevelExtent.height, packedFormat);
+              } else {
+                auto* dst = static_cast<char*>(slice.mapPtr(0));
+                const auto* src = static_cast<const char*>(data.pSysMem);
+                const size_t rowSize = size_t(mipLevelExtent.width) * sizeof(uint32_t);
+
+                for (uint32_t z = 0; z < mipLevelExtent.depth; z++) {
+                  for (uint32_t y = 0; y < mipLevelExtent.height; y++) {
+                    SwapBgraToRgba(dst, src + size_t(z) * data.SysMemSlicePitch
+                      + size_t(y) * data.SysMemPitch, mipLevelExtent.width);
+                    dst += rowSize;
+                  }
+                }
+              }
             }
+
+            // The slice owns its backing buffer while conversion runs. Recording
+            // transfers that reference to the command list before we release it.
+            std::lock_guard<dxvk::mutex> lock(m_mutex);
+            if (slice.defined()) {
+              m_context->uploadImageSlice(image, subresourceLayers, slice);
+              m_transferMemory += slice.length();
+            } else if (depthStencil) {
+              m_context->updateDepthStencilImage(image, subresourceLayers,
+                VkOffset2D { mipLevelOffset.x, mipLevelOffset.y },
+                VkExtent2D { mipLevelExtent.width, mipLevelExtent.height },
+                data.pSysMem, data.SysMemPitch, data.SysMemSlicePitch, packedFormat);
+              m_transferMemory += pTexture->GetSubresourceLayout(formatInfo->aspectMask, id).Size;
+            } else {
+              m_context->uploadImage(image, subresourceLayers,
+                data.pSysMem, data.SysMemPitch, data.SysMemSlicePitch);
+              m_transferMemory += util::computeImageDataSize(image->info().format, mipLevelExtent);
+            }
+
+            m_transferCommands += 1;
+            FlushImplicit();
           }
 
           if (mapMode != D3D11_COMMON_TEXTURE_MAP_MODE_NONE) {
@@ -176,7 +212,7 @@ namespace dxvk {
       }
     } else {
       if (mapMode != D3D11_COMMON_TEXTURE_MAP_MODE_STAGING) {
-        m_transferCommands += 1;
+        std::lock_guard<dxvk::mutex> lock(m_mutex);
 
         // While the Microsoft docs state that resource contents are
         // undefined if no initial data is provided, some applications
@@ -189,6 +225,8 @@ namespace dxvk {
         subresources.layerCount     = desc->ArraySize;
 
         m_context->initImage(image, subresources, VK_IMAGE_LAYOUT_UNDEFINED);
+        m_transferCommands += 1;
+        FlushImplicit();
       }
 
       if (mapMode != D3D11_COMMON_TEXTURE_MAP_MODE_NONE) {
@@ -198,8 +236,6 @@ namespace dxvk {
         }
       }
     }
-
-    FlushImplicit();
   }
 
 
@@ -234,7 +270,11 @@ namespace dxvk {
               auto src = reinterpret_cast<const char*>(initialData->pSysMem)
                        + y * initialData->SysMemPitch
                        + z * initialData->SysMemSlicePitch;
-              std::memcpy(dst, src, size);
+              if (pTexture->IsBgraUavRemapped() && image->formatInfo()->elementSize == 4) {
+                SwapBgraToRgba(dst, src, blockCount.width);
+              } else {
+                std::memcpy(dst, src, size);
+              }
             } else {
               std::memset(dst, 0, size);
             }

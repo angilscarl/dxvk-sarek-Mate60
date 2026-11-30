@@ -10,6 +10,10 @@
 #include "d3d11_resource.h"
 
 namespace dxvk {
+
+  VkFormat GetBcFallbackFormat(VkFormat Format);
+  bool CanDecodeBcFormat(DXGI_FORMAT Format);
+  bool AreDecodedBcFormatsCompatible(VkFormat a, VkFormat b);
   
   class D3D11Device;
   class D3D11GDISurface;
@@ -359,6 +363,31 @@ namespace dxvk {
             UINT                BindFlags,
             DXGI_FORMAT         Format,
             UINT                Plane) const;
+
+    bool IsBgraUavRemapped() const {
+      return m_bgraUavRemapped;
+    }
+
+    bool IsBcDecoded() const {
+      return m_bcDecoded;
+    }
+
+    VkFormat RemapViewFormat(VkFormat Format) const {
+      if (m_bcDecoded)
+        return GetBcFallbackFormat(Format);
+      if (!m_bgraUavRemapped)
+        return Format;
+
+      switch (Format) {
+        case VK_FORMAT_B8G8R8A8_UNORM: return VK_FORMAT_R8G8B8A8_UNORM;
+        case VK_FORMAT_B8G8R8A8_SRGB:  return VK_FORMAT_R8G8B8A8_SRGB;
+        default:                       return Format;
+      }
+    }
+
+    VkComponentMapping RemapViewSwizzle(
+            VkComponentMapping  Swizzle,
+            VkImageUsageFlags   Usage) const;
     
     /**
      * \brief Normalizes and validates texture description
@@ -391,6 +420,8 @@ namespace dxvk {
     D3D11_COMMON_TEXTURE_MAP_MODE m_mapMode;
     DXGI_USAGE                    m_dxgiUsage;
     VkFormat                      m_packedFormat;
+    bool                          m_bgraUavRemapped = false;
+    bool                          m_bcDecoded = false;
     
     Rc<DxvkImage>                 m_image;
     std::vector<MappedBuffer>     m_buffers;

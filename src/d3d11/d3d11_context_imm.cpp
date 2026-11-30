@@ -658,6 +658,8 @@ namespace dxvk {
     VkImageSubresource subresource = pResource->GetSubresourceFromIndex(aspectMask, Subresource);
 
     EmitCs([
+      cDevice             = m_device,
+      cRemapBgra          = pResource->IsBgraUavRemapped() && (aspectMask == VK_IMAGE_ASPECT_COLOR_BIT),
       cSrcImage           = pResource->GetImage(),
       cSrcSubresource     = vk::makeSubresourceLayers(subresource),
       cDstBuffer          = pResource->GetMappedBuffer(Subresource),
@@ -667,8 +669,32 @@ namespace dxvk {
       VkExtent3D extent = cSrcImage->mipLevelExtent(cSrcSubresource.mipLevel);
 
       if (cSrcSubresource.aspectMask != (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {
-        ctx->copyImageToBuffer(cDstBuffer, 0, 0, 0,
-          cSrcImage, cSrcSubresource, offset, extent);
+        if (cRemapBgra && (cPackedFormat == VK_FORMAT_B8G8R8A8_UNORM || cPackedFormat == VK_FORMAT_B8G8R8A8_SRGB)) {
+          DxvkImageCreateInfo tmpInfo;
+          tmpInfo.type        = cSrcImage->info().type;
+          tmpInfo.format      = cPackedFormat;
+          tmpInfo.flags       = cSrcImage->info().type == VK_IMAGE_TYPE_3D ? VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT : 0;
+          tmpInfo.sampleCount = VK_SAMPLE_COUNT_1_BIT;
+          tmpInfo.extent      = extent;
+          tmpInfo.numLayers   = 1;
+          tmpInfo.mipLevels   = 1;
+          tmpInfo.usage       = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+          tmpInfo.stages      = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+          tmpInfo.access      = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+          tmpInfo.tiling      = VK_IMAGE_TILING_OPTIMAL;
+          tmpInfo.layout      = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+
+          Rc<DxvkImage> tmpImage = cDevice->createImage(tmpInfo, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+          VkImageSubresourceLayers tmpLayers = { cSrcSubresource.aspectMask, 0, 0, 1 };
+
+          ctx->copyImage(tmpImage, tmpLayers, offset,
+            cSrcImage, cSrcSubresource, offset, extent, true);
+          ctx->copyImageToBuffer(cDstBuffer, 0, 0, 0,
+            tmpImage, tmpLayers, offset, extent);
+        } else {
+          ctx->copyImageToBuffer(cDstBuffer, 0, 0, 0,
+            cSrcImage, cSrcSubresource, offset, extent);
+        }
       } else {
         ctx->copyDepthStencilImageToPackedBuffer(cDstBuffer, 0,
           VkOffset2D { 0, 0 },

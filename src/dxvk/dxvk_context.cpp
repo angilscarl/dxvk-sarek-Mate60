@@ -1,3 +1,4 @@
+#include <atomic>
 #include <cstring>
 #include <vector>
 #include <utility>
@@ -6,6 +7,32 @@
 #include "dxvk_context.h"
 
 namespace dxvk {
+
+  static bool isBgra8Format(VkFormat format) {
+    return format == VK_FORMAT_B8G8R8A8_UNORM
+        || format == VK_FORMAT_B8G8R8A8_SRGB;
+  }
+
+
+  static bool isRgba8Format(VkFormat format) {
+    return format == VK_FORMAT_R8G8B8A8_UNORM
+        || format == VK_FORMAT_R8G8B8A8_SRGB;
+  }
+
+
+  static bool isBgraRgbaFormatPair(VkFormat dstFormat, VkFormat srcFormat) {
+    return (isBgra8Format(dstFormat) && isRgba8Format(srcFormat))
+        || (isRgba8Format(dstFormat) && isBgra8Format(srcFormat));
+  }
+
+
+  static VkFormat toUnormBgRgbaFormat(VkFormat format) {
+    switch (format) {
+      case VK_FORMAT_B8G8R8A8_SRGB: return VK_FORMAT_B8G8R8A8_UNORM;
+      case VK_FORMAT_R8G8B8A8_SRGB: return VK_FORMAT_R8G8B8A8_UNORM;
+      default:                      return format;
+    }
+  }
 
   DxvkContext::DxvkContext(const Rc<DxvkDevice>& device)
   : m_device      (device),
@@ -697,7 +724,8 @@ namespace dxvk {
     const Rc<DxvkImage>&        srcImage,
           VkImageSubresourceLayers srcSubresource,
           VkOffset3D            srcOffset,
-          VkExtent3D            extent) {
+          VkExtent3D            extent,
+          bool                  remappedBgra) {
     this->spillRenderPass(true);
 
     if (this->copyImageClear(dstImage, dstSubresource, dstOffset, extent, srcImage, srcSubresource))
@@ -706,7 +734,22 @@ namespace dxvk {
     this->prepareImage(m_execBarriers, dstImage, vk::makeSubresourceRange(dstSubresource));
     this->prepareImage(m_execBarriers, srcImage, vk::makeSubresourceRange(srcSubresource));
 
-    bool useFb = dstSubresource.aspectMask != srcSubresource.aspectMask;
+    bool bgraRgbaCopy = remappedBgra
+                     && dstSubresource.aspectMask == srcSubresource.aspectMask
+                     && isBgraRgbaFormatPair(dstImage->info().format, srcImage->info().format);
+
+    if (bgraRgbaCopy) {
+      static std::atomic<uint32_t> s_bgraCopyLogCount { 0 };
+      if (s_bgraCopyLogCount.fetch_add(1) < 16) {
+        Logger::warn(str::format(
+          "DxvkContext: BGRA<->RGBA copyImageFb dstFmt=", dstImage->info().format,
+          " (usage=0x", std::hex, dstImage->info().usage, "), srcFmt=", std::dec,
+          srcImage->info().format, " (usage=0x", std::hex, srcImage->info().usage, std::dec, ")"));
+      }
+    }
+
+    bool useFb = dstSubresource.aspectMask != srcSubresource.aspectMask
+              || bgraRgbaCopy;
 
     if (m_device->perfHints().preferFbDepthStencilCopy) {
       useFb |= (dstSubresource.aspectMask == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT))
@@ -1440,6 +1483,9 @@ namespace dxvk {
           VkDeviceSize      countOffset,
           uint32_t          maxCount,
           uint32_t          stride) {
+    if (!m_device->extensions().khrDrawIndirectCount)
+      return;
+
     if (this->commitGraphicsState<false, true>()) {
       auto argDescriptor = m_state.id.argBuffer.getDescriptor();
       auto cntDescriptor = m_state.id.cntBuffer.getDescriptor();
@@ -1495,6 +1541,9 @@ namespace dxvk {
           VkDeviceSize      countOffset,
           uint32_t          maxCount,
           uint32_t          stride) {
+    if (!m_device->extensions().khrDrawIndirectCount)
+      return;
+
     if (this->commitGraphicsState<true, true>()) {
       auto argDescriptor = m_state.id.argBuffer.getDescriptor();
       auto cntDescriptor = m_state.id.cntBuffer.getDescriptor();
@@ -2252,6 +2301,25 @@ namespace dxvk {
     const void*                     data,
           VkDeviceSize              pitchPerRow,
           VkDeviceSize              pitchPerLayer) {
+    this->uploadImageInternal(image, subresources, data, pitchPerRow, pitchPerLayer, nullptr);
+  }
+
+
+  void DxvkContext::uploadImageSlice(
+    const Rc<DxvkImage>&            image,
+    const VkImageSubresourceLayers& subresources,
+    const DxvkBufferSlice&          slice) {
+    this->uploadImageInternal(image, subresources, nullptr, 0, 0, &slice);
+  }
+
+
+  void DxvkContext::uploadImageInternal(
+    const Rc<DxvkImage>&            image,
+    const VkImageSubresourceLayers& subresources,
+    const void*                     data,
+          VkDeviceSize              pitchPerRow,
+          VkDeviceSize              pitchPerLayer,
+    const DxvkBufferSlice*          slice) {
     VkOffset3D imageOffset = { 0, 0, 0 };
     VkExtent3D imageExtent = image->mipLevelExtent(subresources.mipLevel);
 
@@ -2274,9 +2342,17 @@ namespace dxvk {
 
     barriers->recordCommands(m_cmd);
 
-    this->copyImageHostData(cmdBuffer,
-      image, subresources, imageOffset, imageExtent,
-      data, pitchPerRow, pitchPerLayer);
+    if (slice) {
+      this->copyImageBufferData<true>(cmdBuffer,
+        image, subresources, imageOffset, imageExtent,
+        image->pickLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL),
+        slice->getSliceHandle(), 0, 0);
+      m_cmd->trackResource<DxvkAccess::Read>(slice->buffer());
+    } else {
+      this->copyImageHostData(cmdBuffer,
+        image, subresources, imageOffset, imageExtent,
+        data, pitchPerRow, pitchPerLayer);
+    }
 
     // Transfer ownership to graphics queue
     if (cmdBuffer == DxvkCmdBuffer::SdmaBuffer) {
@@ -3294,17 +3370,67 @@ namespace dxvk {
      || m_execBarriers.isImageDirty(srcImage, srcSubresourceRange, DxvkAccess::Write))
       m_execBarriers.recordCommands(m_cmd);
 
-    // Source image needs to be readable
+    // Ensure source image can be sampled by creating a temporary sampled copy if needed
+    Rc<DxvkImage>            sampledSrcImage       = srcImage;
+    VkImageSubresourceLayers sampledSrcSubresource = srcSubresource;
+    VkOffset3D               sampledSrcOffset      = srcOffset;
+    auto                     sampledSrcRange       = srcSubresourceRange;
+
     if (!(srcImage->info().usage & VK_IMAGE_USAGE_SAMPLED_BIT)) {
-      Logger::err("DxvkContext: copyImageFb: Source image not readable");
-      return;
+      DxvkImageCreateInfo info;
+      info.type            = srcImage->info().type;
+      info.format          = srcImage->info().format;
+      info.flags           = srcImage->info().flags
+                           & (VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT | VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT);
+      info.sampleCount     = srcImage->info().sampleCount;
+      info.extent          = extent;
+      info.numLayers       = srcSubresource.layerCount;
+      info.mipLevels       = 1;
+      info.viewFormatCount = (info.flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) ? srcImage->info().viewFormatCount : 0;
+      info.viewFormats     = info.viewFormatCount ? srcImage->info().viewFormats : nullptr;
+      info.usage           = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+      info.stages          = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+      info.access          = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+      info.tiling          = VK_IMAGE_TILING_OPTIMAL;
+      info.layout          = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+      sampledSrcImage = m_device->createImage(info, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+
+      sampledSrcSubresource.mipLevel       = 0;
+      sampledSrcSubresource.baseArrayLayer = 0;
+      sampledSrcOffset = { 0, 0, 0 };
+      sampledSrcRange  = vk::makeSubresourceRange(sampledSrcSubresource);
+
+      this->copyImageHw(
+        sampledSrcImage, sampledSrcSubresource, sampledSrcOffset,
+        srcImage, srcSubresource, srcOffset, extent);
+
+      if (m_execBarriers.isImageDirty(sampledSrcImage, sampledSrcRange, DxvkAccess::Write))
+        m_execBarriers.recordCommands(m_cmd);
     }
 
     // Render target format to use for this copy
     VkFormat viewFormat = m_common->metaCopy().getCopyDestinationFormat(
       dstSubresource.aspectMask,
-      srcSubresource.aspectMask,
-      srcImage->info().format);
+      sampledSrcSubresource.aspectMask,
+      sampledSrcImage->info().format);
+
+    VkFormat srcViewFormat = sampledSrcImage->info().format;
+
+    if (dstSubresource.aspectMask == sampledSrcSubresource.aspectMask
+     && isBgraRgbaFormatPair(dstImage->info().format, srcViewFormat)) {
+      viewFormat = dstImage->info().format;
+
+      VkFormat dstUnorm = toUnormBgRgbaFormat(viewFormat);
+      VkFormat srcUnorm = toUnormBgRgbaFormat(srcViewFormat);
+
+      if ((dstUnorm != viewFormat) != (srcUnorm != srcViewFormat)
+       && dstImage->isViewCompatible(dstUnorm)
+       && sampledSrcImage->isViewCompatible(srcUnorm)) {
+        viewFormat    = dstUnorm;
+        srcViewFormat = srcUnorm;
+      }
+    }
 
     if (viewFormat == VK_FORMAT_UNDEFINED) {
       Logger::err("DxvkContext: copyImageFb: Unsupported format");
@@ -3312,15 +3438,15 @@ namespace dxvk {
     }
 
     // We might have to transition the source image layout
-    VkImageLayout srcLayout = (srcSubresource.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT)
-      ? srcImage->pickLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-      : srcImage->pickLayout(VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    VkImageLayout srcLayout = (sampledSrcSubresource.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT)
+      ? sampledSrcImage->pickLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+      : sampledSrcImage->pickLayout(VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
 
-    if (srcImage->info().layout != srcLayout) {
+    if (sampledSrcImage->info().layout != srcLayout) {
       m_execAcquires.accessImage(
-        srcImage, srcSubresourceRange,
-        srcImage->info().layout,
-        srcImage->info().stages, 0,
+        sampledSrcImage, sampledSrcRange,
+        sampledSrcImage->info().layout,
+        sampledSrcImage->info().stages, 0,
         srcLayout,
         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
         VK_ACCESS_SHADER_READ_BIT);
@@ -3384,21 +3510,21 @@ namespace dxvk {
 
     DxvkImageViewCreateInfo srcViewInfo;
     srcViewInfo.type      = viewType;
-    srcViewInfo.format    = srcImage->info().format;
+    srcViewInfo.format    = srcViewFormat;
     srcViewInfo.usage     = VK_IMAGE_USAGE_SAMPLED_BIT;
-    srcViewInfo.aspect    = srcSubresource.aspectMask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_COLOR_BIT);
-    srcViewInfo.minLevel  = srcSubresource.mipLevel;
+    srcViewInfo.aspect    = sampledSrcSubresource.aspectMask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_COLOR_BIT);
+    srcViewInfo.minLevel  = sampledSrcSubresource.mipLevel;
     srcViewInfo.numLevels = 1;
-    srcViewInfo.minLayer  = srcSubresource.baseArrayLayer;
-    srcViewInfo.numLayers = srcSubresource.layerCount;
+    srcViewInfo.minLayer  = sampledSrcSubresource.baseArrayLayer;
+    srcViewInfo.numLayers = sampledSrcSubresource.layerCount;
 
     Rc<DxvkImageView> tgtImageView = m_device->createImageView(tgtImage, tgtViewInfo);
-    Rc<DxvkImageView> srcImageView = m_device->createImageView(srcImage, srcViewInfo);
+    Rc<DxvkImageView> srcImageView = m_device->createImageView(sampledSrcImage, srcViewInfo);
     Rc<DxvkImageView> srcStencilView;
 
-    if (srcSubresource.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) {
+    if (sampledSrcSubresource.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) {
       srcViewInfo.aspect = VK_IMAGE_ASPECT_STENCIL_BIT;
-      srcStencilView = m_device->createImageView(srcImage, srcViewInfo);
+      srcStencilView = m_device->createImageView(sampledSrcImage, srcViewInfo);
     }
 
     // Create framebuffer and pipeline for the copy
@@ -3428,7 +3554,7 @@ namespace dxvk {
     descriptorWrite.dstSet = allocateDescriptorSet(pipeInfo.dsetLayout);
     m_cmd->updateDescriptorSets(1, &descriptorWrite);
 
-    if (srcSubresource.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) {
+    if (sampledSrcSubresource.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) {
       descriptorImage.imageView  = srcStencilView->handle();
       descriptorWrite.dstBinding = 1;
       m_cmd->updateDescriptorSets(1, &descriptorWrite);
@@ -3468,8 +3594,8 @@ namespace dxvk {
     m_cmd->cmdSetScissor (0, 1, &scissor);
 
     VkOffset2D srcCoordOffset = {
-      srcOffset.x - tgtOffset.x,
-      srcOffset.y - tgtOffset.y };
+      sampledSrcOffset.x - tgtOffset.x,
+      sampledSrcOffset.y - tgtOffset.y };
 
     m_cmd->cmdPushConstants(pipeInfo.pipeLayout,
       VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -3479,18 +3605,18 @@ namespace dxvk {
     m_cmd->cmdDraw(3, tgtSubresource.layerCount, 0, 0);
     m_cmd->cmdEndRenderPass();
 
-    if (srcLayout != srcImage->info().layout) {
+    if (srcLayout != sampledSrcImage->info().layout) {
       m_execBarriers.accessImage(
-        srcImage, srcSubresourceRange, srcLayout,
-        srcImage->info().stages,
-        srcImage->info().access,
-        srcImage->info().layout,
-        srcImage->info().stages,
-        srcImage->info().access);
+        sampledSrcImage, sampledSrcRange, srcLayout,
+        sampledSrcImage->info().stages,
+        sampledSrcImage->info().access,
+        sampledSrcImage->info().layout,
+        sampledSrcImage->info().stages,
+        sampledSrcImage->info().access);
     }
 
     m_cmd->trackResource<DxvkAccess::Write>(tgtImage);
-    m_cmd->trackResource<DxvkAccess::Read>(srcImage);
+    m_cmd->trackResource<DxvkAccess::Read>(sampledSrcImage);
     m_cmd->trackResource<DxvkAccess::None>(fb);
 
     // If necessary, copy the temporary image
@@ -3733,7 +3859,7 @@ namespace dxvk {
     // Create image views covering the requested subresourcs
     DxvkImageViewCreateInfo dstViewInfo;
     dstViewInfo.type      = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
-    dstViewInfo.format    = format ? format : dstImage->info().format;
+    dstViewInfo.format    = (format && dstImage->isViewCompatible(format)) ? format : dstImage->info().format;
     dstViewInfo.usage     = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     dstViewInfo.aspect    = region.dstSubresource.aspectMask;
     dstViewInfo.minLevel  = region.dstSubresource.mipLevel;
@@ -3746,7 +3872,7 @@ namespace dxvk {
 
     DxvkImageViewCreateInfo srcViewInfo;
     srcViewInfo.type      = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
-    srcViewInfo.format    = format ? format : srcImage->info().format;
+    srcViewInfo.format    = (format && srcImage->isViewCompatible(format)) ? format : srcImage->info().format;
     srcViewInfo.usage     = VK_IMAGE_USAGE_SAMPLED_BIT;
     srcViewInfo.aspect    = region.srcSubresource.aspectMask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_COLOR_BIT);
     srcViewInfo.minLevel  = region.srcSubresource.mipLevel;

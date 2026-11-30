@@ -25,6 +25,7 @@ namespace dxvk {
     m_device    (pDevice->GetDXVKDevice()),
     m_context   (m_device->createContext()),
     m_frameLatencyCap(pDevice->GetOptions()->maxFrameLatency) {
+    if (m_device->isVortek()) Logger::info(str::format("Vortek: D3D11SwapChain begin, deferSurfaceCreation=", pDevice->GetOptions()->deferSurfaceCreation));
     CreateFrameLatencyEvent();
     m_framePacer = std::make_unique<FramePacer>(m_device->config(), m_frameId);
 
@@ -34,6 +35,7 @@ namespace dxvk {
     CreateBackBuffer();
     CreateBlitter();
     CreateHud();
+    if (m_device->isVortek()) Logger::info("Vortek: D3D11SwapChain ready");
   }
 
 

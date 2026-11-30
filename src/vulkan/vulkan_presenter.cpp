@@ -21,6 +21,7 @@ namespace dxvk::vk {
       m_device.features.fullScreenExclusive = false;
     }
 
+    Logger::debug("Presenter: createSurface begin");
     if (createSurface() != VK_SUCCESS)
       throw DxvkError("Failed to create surface");
 
@@ -107,7 +108,7 @@ namespace dxvk::vk {
     // Query surface capabilities. Some properties might
     // have changed, including the size limits and supported
     // present modes, so we'll just query everything again.
-    VkSurfaceCapabilitiesKHR        caps;
+    VkSurfaceCapabilitiesKHR        caps = { };
     std::vector<VkSurfaceFormatKHR> formats;
     std::vector<VkPresentModeKHR>   modes;
 
@@ -133,6 +134,11 @@ namespace dxvk::vk {
 
     if ((status = getSupportedPresentModes(modes, desc)) != VK_SUCCESS)
       return status;
+
+    if (formats.empty() || modes.empty()) {
+      Logger::err("Presenter: Surface returned no formats or present modes");
+      return VK_ERROR_INITIALIZATION_FAILED;
+    }
 
     // Select actual swap chain properties and create swap chain
     m_info.format       = pickFormat(formats.size(), formats.data(), desc.numFormats, desc.formats);
@@ -166,8 +172,23 @@ namespace dxvk::vk {
     swapInfo.imageSharingMode       = VK_SHARING_MODE_EXCLUSIVE;
     swapInfo.queueFamilyIndexCount  = 0;
     swapInfo.pQueueFamilyIndices    = nullptr;
-    swapInfo.preTransform           = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    swapInfo.preTransform           = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+      ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : caps.currentTransform;
     swapInfo.compositeAlpha         = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    const VkCompositeAlphaFlagBitsKHR alphaModes[] = {
+      VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+      VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
+      VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+      VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,
+    };
+
+    for (auto alpha : alphaModes) {
+      if (caps.supportedCompositeAlpha & alpha) {
+        swapInfo.compositeAlpha = alpha;
+        break;
+      }
+    }
+
     swapInfo.presentMode            = m_info.presentMode;
     swapInfo.clipped                = VK_TRUE;
     swapInfo.oldSwapchain           = VK_NULL_HANDLE;
@@ -185,8 +206,10 @@ namespace dxvk::vk {
       "\n  Exclusive FS: ", desc.fullScreenExclusive));
 
     if ((status = m_vkd->vkCreateSwapchainKHR(m_vkd->device(),
-        &swapInfo, nullptr, &m_swapchain)) != VK_SUCCESS)
+        &swapInfo, nullptr, &m_swapchain)) != VK_SUCCESS) {
+      Logger::err(str::format("Presenter: vkCreateSwapchainKHR returned ", int32_t(status)));
       return status;
+    }
 
     // Acquire images and create views
     std::vector<VkImage> images;

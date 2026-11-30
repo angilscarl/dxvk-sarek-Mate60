@@ -39,8 +39,14 @@ namespace dxvk {
     info.codeSize = code.size();
     info.pCode    = code.data();
     
-    if (m_vkd->vkCreateShaderModule(m_vkd->device(), &info, nullptr, &m_stage.module) != VK_SUCCESS)
-      throw DxvkError("DxvkComputePipeline::DxvkComputePipeline: Failed to create shader module");
+    static std::atomic<uint32_t> traceCount{0};
+    const bool trace = traceCount.load(std::memory_order_relaxed) < 4
+                    && traceCount.fetch_add(1, std::memory_order_relaxed) < 4;
+    if (trace) Logger::debug(str::format("DXVK: create shader module begin, stage=", m_stage.stage));
+    VkResult status = m_vkd->vkCreateShaderModule(m_vkd->device(), &info, nullptr, &m_stage.module);
+    if (trace) Logger::debug(str::format("DXVK: create shader module returned ", status));
+    if (status != VK_SUCCESS)
+      throw DxvkError(str::format("DXVK: Failed to create shader module, VkResult ", status));
   }
   
   

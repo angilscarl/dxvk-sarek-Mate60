@@ -2,9 +2,91 @@
 #include "d3d11_gdi.h"
 #include "d3d11_texture.h"
 
+#include "../util/util_env.h"
 #include "../util/util_shared_res.h"
 
 namespace dxvk {
+
+  VkFormat GetBcFallbackFormat(VkFormat Format) {
+    switch (Format) {
+      case VK_FORMAT_BC1_RGB_UNORM_BLOCK:
+      case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
+      case VK_FORMAT_BC2_UNORM_BLOCK:
+      case VK_FORMAT_BC3_UNORM_BLOCK:  return VK_FORMAT_R8G8B8A8_UNORM;
+      case VK_FORMAT_BC1_RGB_SRGB_BLOCK:
+      case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
+      case VK_FORMAT_BC2_SRGB_BLOCK:
+      case VK_FORMAT_BC3_SRGB_BLOCK:   return VK_FORMAT_R8G8B8A8_SRGB;
+      case VK_FORMAT_BC4_UNORM_BLOCK:  return VK_FORMAT_R8_UNORM;
+      case VK_FORMAT_BC4_SNORM_BLOCK:  return VK_FORMAT_R8_SNORM;
+      case VK_FORMAT_BC5_UNORM_BLOCK:  return VK_FORMAT_R8G8_UNORM;
+      case VK_FORMAT_BC5_SNORM_BLOCK:  return VK_FORMAT_R8G8_SNORM;
+      case VK_FORMAT_BC6H_UFLOAT_BLOCK:
+      case VK_FORMAT_BC6H_SFLOAT_BLOCK: return VK_FORMAT_R16G16B16A16_SFLOAT;
+      case VK_FORMAT_BC7_UNORM_BLOCK:   return VK_FORMAT_R8G8B8A8_UNORM;
+      case VK_FORMAT_BC7_SRGB_BLOCK:    return VK_FORMAT_R8G8B8A8_SRGB;
+      default:                         return VK_FORMAT_UNDEFINED;
+    }
+  }
+
+
+  bool CanDecodeBcFormat(DXGI_FORMAT Format) {
+    // These typeless formats allow both signed and unsigned views of the same
+    // blocks. Their interpolation rules differ and require distinct storage.
+    return Format != DXGI_FORMAT_BC4_TYPELESS
+        && Format != DXGI_FORMAT_BC5_TYPELESS
+        && Format != DXGI_FORMAT_BC6H_TYPELESS;
+  }
+
+
+  bool AreDecodedBcFormatsCompatible(VkFormat a, VkFormat b) {
+    if (a == b)
+      return true;
+
+    // UNORM/SRGB pairs decode to the same bytes and differ at sampling time.
+    if (a > b)
+      std::swap(a, b);
+    return b == a + 1 && GetBcFallbackFormat(a) == VK_FORMAT_R8G8B8A8_UNORM
+                     && GetBcFallbackFormat(b) == VK_FORMAT_R8G8B8A8_SRGB;
+  }
+
+
+  static VkFormat RemapBgraFormatToRgba(VkFormat Format) {
+    switch (Format) {
+      case VK_FORMAT_B8G8R8A8_UNORM: return VK_FORMAT_R8G8B8A8_UNORM;
+      case VK_FORMAT_B8G8R8A8_SRGB:  return VK_FORMAT_R8G8B8A8_SRGB;
+      default:                       return Format;
+    }
+  }
+
+
+  static bool UseBgraUavSrvSwizzle() {
+    static const bool enabled = [] {
+      return env::getEnvVar("DXVK_BGRA_UAV_SRV_SWIZZLE") == "1";
+    }();
+    return enabled;
+  }
+
+
+  static VkComponentSwizzle ResolveSwizzleChannel(
+          VkComponentSwizzle    Channel,
+          VkComponentSwizzle    Identity) {
+    return Channel == VK_COMPONENT_SWIZZLE_IDENTITY ? Identity : Channel;
+  }
+
+
+  VkComponentMapping D3D11CommonTexture::RemapViewSwizzle(
+          VkComponentMapping    Swizzle,
+          VkImageUsageFlags     Usage) const {
+    if (!m_bgraUavRemapped || !(Usage & VK_IMAGE_USAGE_SAMPLED_BIT) || !UseBgraUavSrvSwizzle())
+      return Swizzle;
+
+    VkComponentSwizzle r = ResolveSwizzleChannel(Swizzle.r, VK_COMPONENT_SWIZZLE_R);
+    VkComponentSwizzle g = ResolveSwizzleChannel(Swizzle.g, VK_COMPONENT_SWIZZLE_G);
+    VkComponentSwizzle b = ResolveSwizzleChannel(Swizzle.b, VK_COMPONENT_SWIZZLE_B);
+    VkComponentSwizzle a = ResolveSwizzleChannel(Swizzle.a, VK_COMPONENT_SWIZZLE_A);
+    return VkComponentMapping { b, g, r, a };
+  }
 
   D3D11CommonTexture::D3D11CommonTexture(
           ID3D11Resource*             pInterface,
@@ -156,6 +238,92 @@ namespace dxvk {
       imageInfo.shared = VK_TRUE;
     }
 
+    // Fallback for GPUs (e.g. Mali/Maleoon) that lack B8G8R8A8 storage image support
+    VkFormat remappedFormat = RemapBgraFormatToRgba(imageInfo.format);
+    if (remappedFormat != imageInfo.format && (imageInfo.usage & VK_IMAGE_USAGE_STORAGE_BIT)) {
+      bool bgraSupported = CheckImageSupport(&imageInfo, VK_IMAGE_TILING_OPTIMAL)
+                        || CheckImageSupport(&imageInfo, VK_IMAGE_TILING_LINEAR);
+      if (bgraSupported && (imageInfo.flags & VK_IMAGE_CREATE_EXTENDED_USAGE_BIT))
+        bgraSupported = CheckFormatFeatureSupport(VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT);
+
+      if (!bgraSupported) {
+        DXGI_VK_FORMAT_FAMILY remappedFamily = formatFamily;
+        for (uint32_t i = 0; i < remappedFamily.FormatCount; i++)
+          remappedFamily.Formats[i] = RemapBgraFormatToRgba(remappedFamily.Formats[i]);
+
+        DxvkImageCreateInfo remappedInfo = imageInfo;
+        remappedInfo.format = remappedFormat;
+        if (remappedInfo.viewFormatCount > 0)
+          remappedInfo.viewFormats = remappedFamily.Formats;
+
+        if (CheckImageSupport(&remappedInfo, VK_IMAGE_TILING_OPTIMAL)
+         || CheckImageSupport(&remappedInfo, VK_IMAGE_TILING_LINEAR)) {
+          formatFamily = remappedFamily;
+          imageInfo = remappedInfo;
+          if (imageInfo.viewFormatCount > 0)
+            imageInfo.viewFormats = formatFamily.Formats;
+
+          DxvkImageCreateInfo copyInfo = imageInfo;
+          copyInfo.usage  |= VK_IMAGE_USAGE_SAMPLED_BIT;
+          copyInfo.stages |= VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+          copyInfo.access |= VK_ACCESS_SHADER_READ_BIT;
+          if (Dimension != D3D11_RESOURCE_DIMENSION_TEXTURE3D || (m_desc.BindFlags & D3D11_BIND_RENDER_TARGET)) {
+            copyInfo.usage  |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+            copyInfo.stages |= VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+            copyInfo.access |= VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+          }
+
+          if (CheckImageSupport(&copyInfo, VK_IMAGE_TILING_OPTIMAL)
+           || CheckImageSupport(&copyInfo, VK_IMAGE_TILING_LINEAR))
+            imageInfo = copyInfo;
+
+          m_bgraUavRemapped = true;
+          Logger::warn(str::format(
+            "D3D11CommonTexture: Remapping unsupported BGRA+UAV format to RGBA (",
+            m_desc.Width, "x", m_desc.Height, "x", m_desc.Depth,
+            ", DxgiFormat=", m_desc.Format,
+            ", BindFlags=", std::hex, m_desc.BindFlags, std::dec, ")"));
+        }
+      }
+    }
+
+    const VkFormat decodedFormat = GetBcFallbackFormat(imageInfo.format);
+    const VkImageUsageFlags bcUsage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+      | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    if (decodedFormat != VK_FORMAT_UNDEFINED
+     && imageInfo.type == VK_IMAGE_TYPE_2D
+     && imageInfo.sampleCount == VK_SAMPLE_COUNT_1_BIT
+     && !imageInfo.shared && imageInfo.sharing.mode == DxvkSharedHandleMode::None
+     && !m_desc.CPUAccessFlags && CanDecodeBcFormat(m_desc.Format)
+     && !(imageInfo.usage & ~bcUsage)
+     && !CheckImageSupport(&imageInfo, VK_IMAGE_TILING_OPTIMAL)) {
+      DxvkImageCreateInfo decoded = imageInfo;
+      decoded.format = decodedFormat;
+      decoded.flags &= ~VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT;
+      DXGI_VK_FORMAT_FAMILY family = { };
+      bool viewsSupported = true;
+      for (uint32_t i = 0; i < imageInfo.viewFormatCount; i++) {
+        const VkFormat view = GetBcFallbackFormat(imageInfo.viewFormats[i]);
+        if (view == VK_FORMAT_UNDEFINED) {
+          viewsSupported = false;
+          break;
+        }
+        if (!AreDecodedBcFormatsCompatible(imageInfo.format, imageInfo.viewFormats[i]))
+          continue;
+        DxvkImageCreateInfo probe = decoded;
+        probe.format = view;
+        viewsSupported &= CheckImageSupport(&probe, VK_IMAGE_TILING_OPTIMAL);
+        family.Add(view);
+      }
+      if (viewsSupported && CheckImageSupport(&decoded, VK_IMAGE_TILING_OPTIMAL)) {
+        m_bcDecoded = true;
+        formatFamily = family;
+        imageInfo = decoded;
+        imageInfo.viewFormatCount = formatFamily.FormatCount;
+        imageInfo.viewFormats = imageInfo.viewFormatCount ? formatFamily.Formats : nullptr;
+      }
+    }
+
     // Some image formats (i.e. the R32G32B32 ones) are
     // only supported with linear tiling on most GPUs
     if (!CheckImageSupport(&imageInfo, VK_IMAGE_TILING_OPTIMAL))
@@ -198,10 +366,11 @@ namespace dxvk {
     // render target capabilities if available, but these
     // should in no way affect the default image layout
     imageInfo.usage |= EnableMetaPackUsage(imageInfo.format, m_desc.CPUAccessFlags);
-    imageInfo.usage |= EnableMetaCopyUsage(imageInfo.format, imageInfo.tiling);
-
-    for (uint32_t i = 0; i < imageInfo.viewFormatCount; i++)
-      imageInfo.usage |= EnableMetaCopyUsage(imageInfo.viewFormats[i], imageInfo.tiling);
+    if (!m_bcDecoded) {
+      imageInfo.usage |= EnableMetaCopyUsage(imageInfo.format, imageInfo.tiling);
+      for (uint32_t i = 0; i < imageInfo.viewFormatCount; i++)
+        imageInfo.usage |= EnableMetaCopyUsage(imageInfo.viewFormats[i], imageInfo.tiling);
+    }
 
     // Check if we can actually create the image
     if (!CheckImageSupport(&imageInfo, imageInfo.tiling)) {
@@ -229,6 +398,14 @@ namespace dxvk {
       m_image = m_device->GetDXVKDevice()->createImage(imageInfo, memoryProperties);
     else
       m_image = m_device->GetDXVKDevice()->createImageFromVkImage(imageInfo, vkImage);
+
+    if (m_bcDecoded) {
+      static std::atomic<uint32_t> loggedFormats { 0 };
+      const uint32_t bit = 1u << (formatInfo.Format - VK_FORMAT_BC6H_UFLOAT_BLOCK);
+      if (!(loggedFormats.fetch_or(bit) & bit))
+        Logger::info(str::format("D3D11: BC CPU decode enabled, source=", formatInfo.Format,
+          " backing=", decodedFormat, " layers=", imageInfo.numLayers, " mips=", imageInfo.mipLevels));
+    }
 
     if (imageInfo.sharing.mode == DxvkSharedHandleMode::Export)
       ExportImageInfo();
@@ -361,6 +538,10 @@ namespace dxvk {
     DXGI_VK_FORMAT_MODE formatMode = GetFormatMode();
     DXGI_VK_FORMAT_INFO viewFormat = m_device->LookupFormat(Format,        formatMode);
     DXGI_VK_FORMAT_INFO baseFormat = m_device->LookupFormat(m_desc.Format, formatMode);
+    if (m_bcDecoded && !AreDecodedBcFormatsCompatible(baseFormat.Format, viewFormat.Format))
+      return false;
+    viewFormat.Format = RemapViewFormat(viewFormat.Format);
+    baseFormat.Format = RemapViewFormat(baseFormat.Format);
 
     // Check whether the plane index is valid for the given format
     uint32_t planeCount = GetPlaneCount();
@@ -468,15 +649,15 @@ namespace dxvk {
       pImageInfo->format, pImageInfo->type, Tiling,
       usage, pImageInfo->flags, formatProps);
 
-    if (status != VK_SUCCESS)
-      return FALSE;
-
-    return (pImageInfo->extent.width  <= formatProps.maxExtent.width)
+    const bool supported = status == VK_SUCCESS
+        && (pImageInfo->extent.width  <= formatProps.maxExtent.width)
         && (pImageInfo->extent.height <= formatProps.maxExtent.height)
         && (pImageInfo->extent.depth  <= formatProps.maxExtent.depth)
         && (pImageInfo->numLayers     <= formatProps.maxArrayLayers)
         && (pImageInfo->mipLevels     <= formatProps.maxMipLevels)
         && (pImageInfo->sampleCount    & formatProps.sampleCounts);
+
+    return supported;
   }
 
 

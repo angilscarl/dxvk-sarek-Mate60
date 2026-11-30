@@ -13,6 +13,12 @@ namespace dxvk {
     borderColorInfo.customBorderColor   = info.borderColor;
     borderColorInfo.format              = VK_FORMAT_UNDEFINED;
 
+    auto addressMode = [device] (VkSamplerAddressMode mode) {
+      return mode == VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE
+          && !device->extensions().khrSamplerMirrorClampToEdge
+        ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : mode;
+    };
+
     VkSamplerCreateInfo samplerInfo;
     samplerInfo.sType                   = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
     samplerInfo.pNext                   = nullptr;
@@ -20,9 +26,9 @@ namespace dxvk {
     samplerInfo.magFilter               = info.magFilter;
     samplerInfo.minFilter               = info.minFilter;
     samplerInfo.mipmapMode              = info.mipmapMode;
-    samplerInfo.addressModeU            = info.addressModeU;
-    samplerInfo.addressModeV            = info.addressModeV;
-    samplerInfo.addressModeW            = info.addressModeW;
+    samplerInfo.addressModeU            = addressMode(info.addressModeU);
+    samplerInfo.addressModeV            = addressMode(info.addressModeV);
+    samplerInfo.addressModeW            = addressMode(info.addressModeW);
     samplerInfo.mipLodBias              = info.mipmapLodBias;
     samplerInfo.anisotropyEnable        = info.useAnisotropy;
     samplerInfo.maxAnisotropy           = info.maxAnisotropy;

@@ -30,7 +30,7 @@ namespace dxvk {
     
     VkImageCreateInfo info;
     info.sType                 = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    info.pNext                 = &formatList;
+    info.pNext                 = device->extensions().khrImageFormatList ? &formatList : nullptr;
     info.flags                 = createInfo.flags;
     info.imageType             = createInfo.type;
     info.format                = createInfo.format;
@@ -53,7 +53,8 @@ namespace dxvk {
       externalInfo.pNext = nullptr;
       externalInfo.handleTypes = createInfo.sharing.type;
 
-      formatList.pNext = &externalInfo;
+      externalInfo.pNext = info.pNext;
+      info.pNext = &externalInfo;
     }
     
     if (m_vkd->vkCreateImage(m_vkd->device(),

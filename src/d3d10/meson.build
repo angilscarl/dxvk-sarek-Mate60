@@ -1,4 +1,15 @@
-d3d10_core_res = wrc_generator.process('version10_core.rc')
+if dxvk_is_msvc
+  d3d10_core_res_args = ['/fo', '@OUTPUT@', '@INPUT@']
+else
+  d3d10_core_res_args = ['-i', '@INPUT@', '-o', '@OUTPUT@']
+endif
+
+d3d10_core_res = custom_target('d3d10_core_resource',
+  input: 'version10_core.rc',
+  output: 'version10_core' + res_ext,
+  command: [wrc] + d3d10_core_res_args,
+  depend_files: files('../../version.h.in'),
+)
 
 d3d10_core_src = [
   'd3d10_core.cpp',

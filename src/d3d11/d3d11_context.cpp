@@ -1,3 +1,7 @@
+#include "d3d11_bc.h"
+#include "d3d11_bgra.h"
+
+#include <atomic>
 #include <cstring>
 
 #include "d3d11_context.h"
@@ -1111,12 +1115,13 @@ namespace dxvk {
         cDstImage  = dstTextureInfo->GetImage(),
         cSrcImage  = srcTextureInfo->GetImage(),
         cDstLayers = dstSubresourceLayers,
-        cSrcLayers = srcSubresourceLayers
+        cSrcLayers = srcSubresourceLayers,
+        cRemappedBgra = dstTextureInfo->IsBgraUavRemapped() || srcTextureInfo->IsBgraUavRemapped()
       ] (DxvkContext* ctx) {
         ctx->copyImage(
           cDstImage, cDstLayers, VkOffset3D { 0, 0, 0 },
           cSrcImage, cSrcLayers, VkOffset3D { 0, 0, 0 },
-          cDstImage->mipLevelExtent(cDstLayers.mipLevel));
+          cDstImage->mipLevelExtent(cDstLayers.mipLevel), cRemappedBgra);
       });
     } else {
       const VkFormat format = m_parent->LookupFormat(
@@ -3472,7 +3477,30 @@ namespace dxvk {
     bool dstIsImage = pDstTexture->GetMapMode() != D3D11_COMMON_TEXTURE_MAP_MODE_STAGING;
     bool srcIsImage = pSrcTexture->GetMapMode() != D3D11_COMMON_TEXTURE_MAP_MODE_STAGING;
 
+    if (pDstTexture->IsBcDecoded() || pSrcTexture->IsBcDecoded()) {
+      const VkFormat src = pSrcTexture->GetPackedFormat();
+      const VkFormat dst = pDstTexture->GetPackedFormat();
+      if (!(pDstTexture->IsBcDecoded() && pSrcTexture->IsBcDecoded()
+         && AreDecodedBcFormatsCompatible(src, dst))) {
+        static std::atomic<bool> logged { false };
+        if (!logged.exchange(true))
+          Logger::warn("D3D11: CopyImage requires compressed BC data unavailable from decoded storage");
+        return;
+      }
+      SrcExtent = util::minExtent3D(SrcExtent, dstExtent);
+    }
+
     if (dstIsImage && srcIsImage) {
+      if (pDstTexture->IsBgraUavRemapped() || pSrcTexture->IsBgraUavRemapped()) {
+        static std::atomic<uint32_t> s_gpuCopyLogCount { 0 };
+        if (s_gpuCopyLogCount.fetch_add(1) < 16) {
+          Logger::warn(str::format(
+            "D3D11: GPU CopyImage involving remapped texture: dstFmt=", pDstTexture->GetImage()->info().format,
+            " (usage=0x", std::hex, pDstTexture->GetImage()->info().usage, "), srcFmt=", std::dec,
+            pSrcTexture->GetImage()->info().format, " (usage=0x", std::hex, pSrcTexture->GetImage()->info().usage, std::dec, ")"));
+        }
+      }
+
       EmitCs([
         cDstImage  = pDstTexture->GetImage(),
         cSrcImage  = pSrcTexture->GetImage(),
@@ -3480,7 +3508,8 @@ namespace dxvk {
         cSrcLayers = *pSrcLayers,
         cDstOffset = DstOffset,
         cSrcOffset = SrcOffset,
-        cExtent    = SrcExtent
+        cExtent    = SrcExtent,
+        cRemappedBgra = pDstTexture->IsBgraUavRemapped() || pSrcTexture->IsBgraUavRemapped()
       ] (DxvkContext* ctx) {
         // CopyResource can only copy between different images, and
         // CopySubresourceRegion can only copy data from one single
@@ -3489,7 +3518,7 @@ namespace dxvk {
           ctx->copyImage(
             cDstImage, cDstLayers, cDstOffset,
             cSrcImage, cSrcLayers, cSrcOffset,
-            cExtent);
+            cExtent, cRemappedBgra);
         } else {
           ctx->copyImageRegion(
             cDstImage, cDstLayers, cDstOffset,
@@ -3533,21 +3562,55 @@ namespace dxvk {
             VkImageSubresourceLayers dstLayer = { dstAspectMask,
               pDstLayers->mipLevel, pDstLayers->baseArrayLayer + i, 1 };
 
+            if (pDstTexture->IsBgraUavRemapped()) {
+              static std::atomic<uint32_t> s_stgUpLogCount { 0 };
+              if (s_stgUpLogCount.fetch_add(1) < 16) {
+                Logger::warn(str::format(
+                  "D3D11: Staging->Remapped CopyImage ", dstExtent.width, "x", dstExtent.height, "x", dstExtent.depth));
+              }
+            }
+
             EmitCs([
-              cDstImage   = pDstTexture->GetImage(),
-              cDstLayers  = dstLayer,
-              cDstOffset  = DstOffset,
-              cDstExtent  = dstExtent,
-              cSrcBuffer  = pSrcTexture->GetMappedBuffer(srcSubresource),
-              cSrcLayout  = pSrcTexture->GetSubresourceLayout(srcAspectMask, srcSubresource),
-              cSrcOffset  = pSrcTexture->ComputeMappedOffset(srcSubresource, j, SrcOffset),
-              cSrcCoord   = SrcOffset,
-              cSrcExtent  = srcMipExtent,
-              cSrcFormat  = pSrcTexture->GetPackedFormat()
+              cDevice       = m_device,
+              cRemapBgra    = pDstTexture->IsBgraUavRemapped() && (dstAspectMask == VK_IMAGE_ASPECT_COLOR_BIT),
+              cDstImage     = pDstTexture->GetImage(),
+              cDstLayers    = dstLayer,
+              cDstOffset    = DstOffset,
+              cDstExtent    = dstExtent,
+              cSrcBuffer    = pSrcTexture->GetMappedBuffer(srcSubresource),
+              cSrcLayout    = pSrcTexture->GetSubresourceLayout(srcAspectMask, srcSubresource),
+              cSrcOffset    = pSrcTexture->ComputeMappedOffset(srcSubresource, j, SrcOffset),
+              cSrcCoord     = SrcOffset,
+              cSrcExtent    = srcMipExtent,
+              cSrcFormat    = pSrcTexture->GetPackedFormat()
             ] (DxvkContext* ctx) {
               if (cDstLayers.aspectMask != (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {
-                ctx->copyBufferToImage(cDstImage, cDstLayers, cDstOffset, cDstExtent,
-                  cSrcBuffer, cSrcOffset, cSrcLayout.RowPitch, cSrcLayout.DepthPitch);
+                if (cRemapBgra && (cSrcFormat == VK_FORMAT_B8G8R8A8_UNORM || cSrcFormat == VK_FORMAT_B8G8R8A8_SRGB)) {
+                  DxvkImageCreateInfo tmpInfo;
+                  tmpInfo.type        = cDstImage->info().type;
+                  tmpInfo.format      = cSrcFormat;
+                  tmpInfo.flags       = 0;
+                  tmpInfo.sampleCount = VK_SAMPLE_COUNT_1_BIT;
+                  tmpInfo.extent      = cDstExtent;
+                  tmpInfo.numLayers   = 1;
+                  tmpInfo.mipLevels   = 1;
+                  tmpInfo.usage       = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+                  tmpInfo.stages      = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+                  tmpInfo.access      = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+                  tmpInfo.tiling      = VK_IMAGE_TILING_OPTIMAL;
+                  tmpInfo.layout      = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+                  Rc<DxvkImage> tmpImage = cDevice->createImage(tmpInfo, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+                  VkImageSubresourceLayers tmpLayers = { cDstLayers.aspectMask, 0, 0, 1 };
+
+                  ctx->copyBufferToImage(tmpImage, tmpLayers, VkOffset3D { 0, 0, 0 }, cDstExtent,
+                    cSrcBuffer, cSrcOffset, cSrcLayout.RowPitch, cSrcLayout.DepthPitch);
+                  ctx->copyImage(cDstImage, cDstLayers, cDstOffset,
+                    tmpImage, tmpLayers, VkOffset3D { 0, 0, 0 }, cDstExtent, true);
+                } else {
+                  ctx->copyBufferToImage(cDstImage, cDstLayers, cDstOffset, cDstExtent,
+                    cSrcBuffer, cSrcOffset, cSrcLayout.RowPitch, cSrcLayout.DepthPitch);
+                }
               } else {
                 ctx->copyPackedBufferToDepthStencilImage(cDstImage, cDstLayers,
                   VkOffset2D { cDstOffset.x,     cDstOffset.y      },
@@ -3562,21 +3625,55 @@ namespace dxvk {
             VkImageSubresourceLayers srcLayer = { srcAspectMask,
               pSrcLayers->mipLevel, pSrcLayers->baseArrayLayer + i, 1 };
 
+            if (pSrcTexture->IsBgraUavRemapped()) {
+              static std::atomic<uint32_t> s_stgDnLogCount { 0 };
+              if (s_stgDnLogCount.fetch_add(1) < 16) {
+                Logger::warn(str::format(
+                  "D3D11: Remapped->Staging CopyImage ", SrcExtent.width, "x", SrcExtent.height, "x", SrcExtent.depth));
+              }
+            }
+
             EmitCs([
-              cSrcImage   = pSrcTexture->GetImage(),
-              cSrcLayers  = srcLayer,
-              cSrcOffset  = SrcOffset,
-              cSrcExtent  = SrcExtent,
-              cDstBuffer  = pDstTexture->GetMappedBuffer(dstSubresource),
-              cDstLayout  = pDstTexture->GetSubresourceLayout(dstAspectMask, dstSubresource),
-              cDstOffset  = pDstTexture->ComputeMappedOffset(dstSubresource, j, DstOffset),
-              cDstCoord   = DstOffset,
-              cDstExtent  = dstMipExtent,
-              cDstFormat  = pDstTexture->GetPackedFormat()
+              cDevice       = m_device,
+              cRemapBgra    = pSrcTexture->IsBgraUavRemapped() && (srcAspectMask == VK_IMAGE_ASPECT_COLOR_BIT),
+              cSrcImage     = pSrcTexture->GetImage(),
+              cSrcLayers    = srcLayer,
+              cSrcOffset    = SrcOffset,
+              cSrcExtent    = SrcExtent,
+              cDstBuffer    = pDstTexture->GetMappedBuffer(dstSubresource),
+              cDstLayout    = pDstTexture->GetSubresourceLayout(dstAspectMask, dstSubresource),
+              cDstOffset    = pDstTexture->ComputeMappedOffset(dstSubresource, j, DstOffset),
+              cDstCoord     = DstOffset,
+              cDstExtent    = dstMipExtent,
+              cDstFormat    = pDstTexture->GetPackedFormat()
             ] (DxvkContext* ctx) {
               if (cSrcLayers.aspectMask != (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {
-                ctx->copyImageToBuffer(cDstBuffer, cDstOffset, cDstLayout.RowPitch,
-                  cDstLayout.DepthPitch, cSrcImage, cSrcLayers, cSrcOffset, cSrcExtent);
+                if (cRemapBgra && (cDstFormat == VK_FORMAT_B8G8R8A8_UNORM || cDstFormat == VK_FORMAT_B8G8R8A8_SRGB)) {
+                  DxvkImageCreateInfo tmpInfo;
+                  tmpInfo.type        = cSrcImage->info().type;
+                  tmpInfo.format      = cDstFormat;
+                  tmpInfo.flags       = cSrcImage->info().type == VK_IMAGE_TYPE_3D ? VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT : 0;
+                  tmpInfo.sampleCount = VK_SAMPLE_COUNT_1_BIT;
+                  tmpInfo.extent      = cSrcExtent;
+                  tmpInfo.numLayers   = 1;
+                  tmpInfo.mipLevels   = 1;
+                  tmpInfo.usage       = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+                  tmpInfo.stages      = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+                  tmpInfo.access      = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+                  tmpInfo.tiling      = VK_IMAGE_TILING_OPTIMAL;
+                  tmpInfo.layout      = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+
+                  Rc<DxvkImage> tmpImage = cDevice->createImage(tmpInfo, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+                  VkImageSubresourceLayers tmpLayers = { cSrcLayers.aspectMask, 0, 0, 1 };
+
+                  ctx->copyImage(tmpImage, tmpLayers, VkOffset3D { 0, 0, 0 },
+                    cSrcImage, cSrcLayers, cSrcOffset, cSrcExtent, true);
+                  ctx->copyImageToBuffer(cDstBuffer, cDstOffset, cDstLayout.RowPitch,
+                    cDstLayout.DepthPitch, tmpImage, tmpLayers, VkOffset3D { 0, 0, 0 }, cSrcExtent);
+                } else {
+                  ctx->copyImageToBuffer(cDstBuffer, cDstOffset, cDstLayout.RowPitch,
+                    cDstLayout.DepthPitch, cSrcImage, cSrcLayers, cSrcOffset, cSrcExtent);
+                }
               } else {
                 ctx->copyDepthStencilImageToPackedBuffer(cDstBuffer, cDstLayout.Offset,
                   VkOffset2D { cDstCoord.x,      cDstCoord.y       },
@@ -3760,12 +3857,37 @@ namespace dxvk {
       return;
     }
 
+    if (pDstTexture->IsBcDecoded()) {
+      const VkFormat backing = pDstTexture->GetImage()->info().format;
+      auto decoded = AllocStagingBuffer(util::computeImageDataSize(backing, extent));
+      DecodeBc(decoded.mapPtr(0), pSrcData, SrcRowPitch, extent.width, extent.height,
+        packedFormat);
+      UpdateImage(pDstTexture, &subresource, offset, extent, std::move(decoded));
+      return;
+    }
+
     auto stagingSlice = AllocStagingBuffer(util::computeImageDataSize(packedFormat, extent));
 
-    util::packImageData(stagingSlice.mapPtr(0),
-      pSrcData, SrcRowPitch, SrcDepthPitch, 0, 0,
-      pDstTexture->GetVkImageType(), extent, 1,
-      formatInfo, formatInfo->aspectMask);
+    if (pDstTexture->IsBgraUavRemapped()
+     && pDstTexture->GetMapMode() != D3D11_COMMON_TEXTURE_MAP_MODE_STAGING
+     && formatInfo->elementSize == 4) {
+      auto* dst = static_cast<char*>(stagingSlice.mapPtr(0));
+      const auto* src = static_cast<const char*>(pSrcData);
+      const size_t rowSize = size_t(extent.width) * sizeof(uint32_t);
+
+      for (uint32_t z = 0; z < extent.depth; z++) {
+        for (uint32_t y = 0; y < extent.height; y++) {
+          SwapBgraToRgba(dst, src + size_t(z) * SrcDepthPitch
+            + size_t(y) * SrcRowPitch, extent.width);
+          dst += rowSize;
+        }
+      }
+    } else {
+      util::packImageData(stagingSlice.mapPtr(0),
+        pSrcData, SrcRowPitch, SrcDepthPitch, 0, 0,
+        pDstTexture->GetVkImageType(), extent, 1,
+        formatInfo, formatInfo->aspectMask);
+    }
 
     UpdateImage(pDstTexture, &subresource,
       offset, extent, std::move(stagingSlice));

@@ -1,3 +1,5 @@
+#include <atomic>
+
 #include "d3d11_device.h"
 #include "d3d11_buffer.h"
 #include "d3d11_resource.h"
@@ -23,10 +25,19 @@ namespace dxvk {
       pDesc->Format, DXGI_VK_FORMAT_MODE_COLOR);
 
     DxvkImageViewCreateInfo viewInfo;
-    viewInfo.format  = formatInfo.Format;
+    viewInfo.format  = texture->RemapViewFormat(formatInfo.Format);
     viewInfo.aspect  = imageFormatInfo(viewInfo.format)->aspectMask;
-    viewInfo.swizzle = formatInfo.Swizzle;
+    viewInfo.swizzle = texture->RemapViewSwizzle(formatInfo.Swizzle, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
     viewInfo.usage   = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+
+    if (texture->IsBgraUavRemapped()) {
+      static std::atomic<uint32_t> s_rtvLogCount { 0 };
+      if (s_rtvLogCount.fetch_add(1) < 24) {
+        Logger::warn(str::format(
+          "D3D11RTV: remapped texture view DxgiFmt=", pDesc->Format,
+          ", VkFmt=", viewInfo.format));
+      }
+    }
     
     switch (pDesc->ViewDimension) {
       case D3D11_RTV_DIMENSION_TEXTURE1D:

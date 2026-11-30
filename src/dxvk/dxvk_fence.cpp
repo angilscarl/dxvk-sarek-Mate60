@@ -1,6 +1,8 @@
 #include "dxvk_device.h"
 #include "dxvk_fence.h"
 
+#include <thread>
+
 namespace dxvk {
 
   DxvkFence::DxvkFence(
@@ -60,7 +62,7 @@ namespace dxvk {
       }
     }
 
-    m_thread = dxvk::thread([this] { run(); });
+    m_thread = dxvk::thread([this, usePolling = device->isVortek()] { run(usePolling); });
   }
 
 
@@ -82,7 +84,7 @@ namespace dxvk {
   }
   
 
-  void DxvkFence::run() {
+  void DxvkFence::run(bool usePolling) {
     uint64_t value = 0ull;
 
     VkSemaphoreWaitInfoKHR waitInfo = { VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO_KHR };
@@ -115,6 +117,13 @@ namespace dxvk {
         return;
 
       lock.unlock();
+
+      // The Vortek 2.1 client reports a finite timeline wait timeout as
+      // VK_ERROR_UNKNOWN. Query the counter again after a short sleep.
+      if (usePolling) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        continue;
+      }
 
       // Wait for the semaphore to be singaled again and update state.
       // The timeout is unfortunate, but we can't always know when a

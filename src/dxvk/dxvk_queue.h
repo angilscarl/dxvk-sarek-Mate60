@@ -195,6 +195,8 @@ namespace dxvk {
     std::queue<DxvkSubmitEntry> m_submitQueue;
     std::queue<DxvkSubmitEntry> m_finishQueue;
 
+    unsigned m_submitTraceCount = 0;
+    unsigned m_presentTraceCount = 0;
     dxvk::thread                m_submitThread;
     dxvk::thread                m_finishThread;
 

@@ -103,13 +103,20 @@ namespace dxvk {
       if (m_lastError != VK_ERROR_DEVICE_LOST) {
         std::lock_guard<dxvk::mutex> lock(m_mutexQueue);
 
-        if (entry.submit.cmdList != nullptr) {
+        const bool submit = entry.submit.cmdList != nullptr;
+        // Only the submission thread accesses these counters.
+        unsigned& traceCount = submit ? m_submitTraceCount : m_presentTraceCount;
+        const bool trace = m_device->isVortek() && traceCount < 4;
+        const char* stage = submit ? "submit" : "present";
+        if (trace) Logger::debug(str::format("Vortek: ", stage, " #", ++traceCount, " begin"));
+        if (submit) {
           status = entry.submit.cmdList->submit(
             entry.submit.waitSync,
             entry.submit.wakeSync);
         } else if (entry.present.presenter != nullptr) {
           status = entry.present.presenter->presentImage();
         }
+        if (trace) Logger::debug(str::format("Vortek: ", stage, " #", traceCount, " returned ", status));
       } else {
         // Don't submit anything after device loss
         // so that drivers get a chance to recover

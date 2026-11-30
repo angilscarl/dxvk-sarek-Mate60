@@ -1,3 +1,5 @@
+#include <atomic>
+
 #include "d3d11_device.h"
 #include "d3d11_buffer.h"
 #include "d3d11_resource.h"
@@ -75,10 +77,21 @@ namespace dxvk {
       auto formatInfo = pDevice->LookupFormat(pDesc->Format, texture->GetFormatMode());
 
       DxvkImageViewCreateInfo viewInfo;
-      viewInfo.format  = formatInfo.Format;
+      viewInfo.format  = texture->RemapViewFormat(formatInfo.Format);
       viewInfo.aspect  = formatInfo.Aspect;
-      viewInfo.swizzle = formatInfo.Swizzle;
+      viewInfo.swizzle = texture->RemapViewSwizzle(formatInfo.Swizzle, VK_IMAGE_USAGE_SAMPLED_BIT);
       viewInfo.usage   = VK_IMAGE_USAGE_SAMPLED_BIT;
+
+      if (texture->IsBgraUavRemapped()) {
+        static std::atomic<uint32_t> s_srvLogCount { 0 };
+        if (s_srvLogCount.fetch_add(1) < 24) {
+          Logger::warn(str::format(
+            "D3D11SRV: remapped texture view DxgiFmt=", pDesc->Format,
+            ", VkFmt=", viewInfo.format,
+            ", Swizzle=(", viewInfo.swizzle.r, ",", viewInfo.swizzle.g,
+            ",", viewInfo.swizzle.b, ",", viewInfo.swizzle.a, ")"));
+        }
+      }
 
       // Shaders expect the stencil value in the G component
       if (viewInfo.aspect == VK_IMAGE_ASPECT_STENCIL_BIT) {

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../dxvk/dxvk_staging.h"
+
 #include "d3d11_buffer.h"
 #include "d3d11_texture.h"
 
@@ -45,6 +47,9 @@ namespace dxvk {
     D3D11Device*      m_parent;
     Rc<DxvkDevice>    m_device;
     Rc<DxvkContext>   m_context;
+
+    dxvk::mutex       m_stagingMutex;
+    DxvkStagingBuffer m_staging;
 
     size_t            m_transferCommands  = 0;
     size_t            m_transferMemory    = 0;

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstring>
+
 #include "dxvk_adapter.h"
 #include "dxvk_buffer.h"
 #include "dxvk_compute.h"
@@ -383,6 +385,10 @@ namespace dxvk {
      * and the device is usable.
      */
     void initResources();
+
+    bool isVortek() const {
+      return std::strncmp(m_properties.core.properties.deviceName, "Vortek (", 8) == 0;
+    }
 
     /**
      * \brief Registers a shader

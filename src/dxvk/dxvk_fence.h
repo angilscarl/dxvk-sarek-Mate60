@@ -122,7 +122,7 @@ namespace dxvk {
     dxvk::mutex                     m_mutex;
     dxvk::thread                    m_thread;
 
-    void run();
+    void run(bool usePolling);
 
   };
 

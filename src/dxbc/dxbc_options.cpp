@@ -62,7 +62,8 @@ namespace dxvk {
       useSubgroupOpsForEarlyDiscard = false;
 
     // Figure out float control flags to match D3D11 rules
-    if (options.floatControls) {
+    const bool hasFloatControls = bool(device->extensions().khrShaderFloatControls);
+    if (options.floatControls && hasFloatControls) {
       if (devInfo.khrShaderFloatControls.shaderSignedZeroInfNanPreserveFloat32)
         floatControl.set(DxbcFloatControlFlag::PreserveNan32);
       if (devInfo.khrShaderFloatControls.shaderSignedZeroInfNanPreserveFloat64)
@@ -76,7 +77,7 @@ namespace dxvk {
       }
     }
 
-    if (!devInfo.khrShaderFloatControls.shaderSignedZeroInfNanPreserveFloat32
+    if (!hasFloatControls || !devInfo.khrShaderFloatControls.shaderSignedZeroInfNanPreserveFloat32
      || adapter->matchesDriver(DxvkGpuVendor::Amd, VK_DRIVER_ID_MESA_RADV_KHR, 0, VK_MAKE_VERSION(20, 3, 0)))
       enableRtOutputNanFixup = true;
   }

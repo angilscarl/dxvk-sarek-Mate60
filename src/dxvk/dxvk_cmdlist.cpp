@@ -1,6 +1,8 @@
 #include "dxvk_cmdlist.h"
 #include "dxvk_device.h"
 
+#include <thread>
+
 namespace dxvk {
     
   DxvkCommandList::DxvkCommandList(DxvkDevice* device)
@@ -126,8 +128,20 @@ namespace dxvk {
   
   
   VkResult DxvkCommandList::synchronize() {
+    if (m_device->isVortek()) {
+      // Vortek's blocking wait exports SYNC_FD, which resets the fence
+      // payload. A timed-out wait cannot safely re-export that fence.
+      VkResult status;
+      do {
+        status = m_vkd->vkGetFenceStatus(m_vkd->device(), m_fence);
+        if (status == VK_NOT_READY)
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      } while (status == VK_NOT_READY);
+      return status;
+    }
+
     VkResult status = VK_TIMEOUT;
-    
+
     while (status == VK_TIMEOUT) {
       status = m_vkd->vkWaitForFences(
         m_vkd->device(), 1, &m_fence, VK_FALSE,

@@ -800,8 +800,10 @@ namespace dxvk {
     InitReturnPtr(ppGeometryShader);
     D3D11CommonShader module;
 
-    if (!m_dxvkDevice->features().extTransformFeedback.transformFeedback)
+    if (!m_dxvkDevice->features().extTransformFeedback.transformFeedback) {
+      Logger::warn("D3D11: CreateGeometryShaderWithStreamOutput requires transform feedback");
       return DXGI_ERROR_INVALID_CALL;
+    }
 
     // Zero-init some counterss so that we can increment
     // them while walking over the stream output entries
@@ -2095,6 +2097,27 @@ namespace dxvk {
     VkFormatProperties fmtSupport = fmtMapping.Format != VK_FORMAT_UNDEFINED
       ? m_dxvkAdapter->formatProperties(fmtMapping.Format)
       : VkFormatProperties();
+
+    const VkFormat decoded = GetBcFallbackFormat(fmtMapping.Format);
+    if (decoded != VK_FORMAT_UNDEFINED && CanDecodeBcFormat(Format)
+     && !(fmtSupport.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)
+     && !(fmtSupport.linearTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) {
+      const VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT
+        | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+      VkImageFormatProperties props = { };
+      if (m_dxvkAdapter->imageFormatProperties(decoded, VK_IMAGE_TYPE_2D,
+          VK_IMAGE_TILING_OPTIMAL, usage, 0, props) == VK_SUCCESS) {
+        UINT flags = D3D11_FORMAT_SUPPORT_TEXTURE2D | D3D11_FORMAT_SUPPORT_MIP
+          | D3D11_FORMAT_SUPPORT_SHADER_LOAD | D3D11_FORMAT_SUPPORT_SHADER_SAMPLE
+          | D3D11_FORMAT_SUPPORT_SHADER_GATHER;
+        if (m_dxvkAdapter->imageFormatProperties(decoded, VK_IMAGE_TYPE_2D,
+            VK_IMAGE_TILING_OPTIMAL, usage, VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, props) == VK_SUCCESS)
+          flags |= D3D11_FORMAT_SUPPORT_TEXTURECUBE;
+        if (pFlags1)
+          *pFlags1 = flags;
+        return S_OK;
+      }
+    }
 
     VkFormatFeatureFlags bufFeatures = fmtSupport.bufferFeatures;
     VkFormatFeatureFlags imgFeatures = fmtSupport.optimalTilingFeatures | fmtSupport.linearTilingFeatures;

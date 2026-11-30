@@ -347,7 +347,8 @@ namespace dxvk {
       const Rc<DxvkImage>&        srcImage,
             VkImageSubresourceLayers srcSubresource,
             VkOffset3D            srcOffset,
-            VkExtent3D            extent);
+            VkExtent3D            extent,
+            bool                  remappedBgra = false);
 
     /**
      * \brief Copies overlapping image region
@@ -810,6 +811,12 @@ namespace dxvk {
             VkDeviceSize              pitchPerRow,
             VkDeviceSize              pitchPerLayer);
 
+    // Upload one tightly packed, single-aspect subresource from a coherent transfer source.
+    void uploadImageSlice(
+      const Rc<DxvkImage>&            image,
+      const VkImageSubresourceLayers& subresources,
+      const DxvkBufferSlice&          slice);
+
     /**
      * \brief Sets viewports
      *
@@ -1115,6 +1122,14 @@ namespace dxvk {
       const DxvkBufferSliceHandle& bufferSlice,
             VkDeviceSize          bufferRowAlignment,
             VkDeviceSize          bufferSliceAlignment);
+
+    void uploadImageInternal(
+      const Rc<DxvkImage>&            image,
+      const VkImageSubresourceLayers& subresources,
+      const void*                     data,
+            VkDeviceSize              pitchPerRow,
+            VkDeviceSize              pitchPerLayer,
+      const DxvkBufferSlice*          slice);
 
     void copyImageHostData(
             DxvkCmdBuffer         cmd,

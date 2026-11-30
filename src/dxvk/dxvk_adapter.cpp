@@ -7,6 +7,225 @@
 
 namespace dxvk {
 
+  namespace {
+
+    bool isVortekDevice(const VkPhysicalDeviceProperties& properties) {
+      return std::strncmp(properties.deviceName, "Vortek (", 8) == 0;
+    }
+
+    void syncDisabledExtensionFeatures(
+            DxvkDeviceFeatures&     features,
+      const DxvkDeviceExtensions&   extensions) {
+      if (!extensions.ext4444Formats) {
+        features.ext4444Formats.formatA4B4G4R4 = VK_FALSE;
+        features.ext4444Formats.formatA4R4G4B4 = VK_FALSE;
+      }
+      if (!extensions.extCustomBorderColor) {
+        features.extCustomBorderColor.customBorderColors             = VK_FALSE;
+        features.extCustomBorderColor.customBorderColorWithoutFormat = VK_FALSE;
+      }
+      if (!extensions.extDepthClipEnable)
+        features.extDepthClipEnable.depthClipEnable = VK_FALSE;
+      if (!extensions.extExtendedDynamicState)
+        features.extExtendedDynamicState.extendedDynamicState = VK_FALSE;
+      if (!extensions.extHostQueryReset)
+        features.extHostQueryReset.hostQueryReset = VK_FALSE;
+      if (!extensions.extMemoryPriority)
+        features.extMemoryPriority.memoryPriority = VK_FALSE;
+      if (!extensions.extNonSeamlessCubeMap)
+        features.extNonSeamlessCubeMap.nonSeamlessCubeMap = VK_FALSE;
+      if (!extensions.extShaderDemoteToHelperInvocation)
+        features.extShaderDemoteToHelperInvocation.shaderDemoteToHelperInvocation = VK_FALSE;
+      if (!extensions.extRobustness2) {
+        features.extRobustness2.robustBufferAccess2 = VK_FALSE;
+        features.extRobustness2.robustImageAccess2  = VK_FALSE;
+        features.extRobustness2.nullDescriptor      = VK_FALSE;
+      }
+      if (!extensions.extTransformFeedback) {
+        features.extTransformFeedback.transformFeedback = VK_FALSE;
+        features.extTransformFeedback.geometryStreams   = VK_FALSE;
+      }
+      if (extensions.extVertexAttributeDivisor.revision() < 3) {
+        if (!extensions.extVertexAttributeDivisor)
+          features.extVertexAttributeDivisor.vertexAttributeInstanceRateDivisor = VK_FALSE;
+        features.extVertexAttributeDivisor.vertexAttributeInstanceRateZeroDivisor = VK_FALSE;
+      }
+      if (!extensions.khrBufferDeviceAddress)
+        features.khrBufferDeviceAddress.bufferDeviceAddress = VK_FALSE;
+      if (!extensions.khrTimelineSemaphore)
+        features.khrTimelineSemaphore.timelineSemaphore = VK_FALSE;
+    }
+
+
+    void buildDeviceFeatureChain(
+            DxvkDeviceFeatures&     enabledFeatures,
+      const DxvkDeviceExtensions&   devExtensions,
+            bool                    includeShaderDrawParams) {
+      enabledFeatures.core.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2_KHR;
+      enabledFeatures.core.pNext = nullptr;
+
+      if (includeShaderDrawParams) {
+        enabledFeatures.shaderDrawParameters.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES;
+        enabledFeatures.shaderDrawParameters.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.shaderDrawParameters);
+      } else {
+        enabledFeatures.shaderDrawParameters.shaderDrawParameters = VK_FALSE;
+      }
+
+      if (devExtensions.ext4444Formats) {
+        enabledFeatures.ext4444Formats.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_4444_FORMATS_FEATURES_EXT;
+        enabledFeatures.ext4444Formats.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.ext4444Formats);
+      }
+
+      if (devExtensions.extCustomBorderColor) {
+        enabledFeatures.extCustomBorderColor.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT;
+        enabledFeatures.extCustomBorderColor.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extCustomBorderColor);
+      }
+
+      if (devExtensions.extDepthClipEnable) {
+        enabledFeatures.extDepthClipEnable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT;
+        enabledFeatures.extDepthClipEnable.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extDepthClipEnable);
+      }
+
+      if (devExtensions.extExtendedDynamicState) {
+        enabledFeatures.extExtendedDynamicState.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT;
+        enabledFeatures.extExtendedDynamicState.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extExtendedDynamicState);
+      }
+
+      if (devExtensions.extHostQueryReset) {
+        enabledFeatures.extHostQueryReset.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES_EXT;
+        enabledFeatures.extHostQueryReset.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extHostQueryReset);
+      }
+
+      if (devExtensions.extMemoryPriority) {
+        enabledFeatures.extMemoryPriority.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PRIORITY_FEATURES_EXT;
+        enabledFeatures.extMemoryPriority.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extMemoryPriority);
+      }
+
+      if (devExtensions.extNonSeamlessCubeMap) {
+        enabledFeatures.extNonSeamlessCubeMap.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_NON_SEAMLESS_CUBE_MAP_FEATURES_EXT;
+        enabledFeatures.extNonSeamlessCubeMap.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extNonSeamlessCubeMap);
+      }
+
+      if (devExtensions.extShaderDemoteToHelperInvocation) {
+        enabledFeatures.extShaderDemoteToHelperInvocation.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES_EXT;
+        enabledFeatures.extShaderDemoteToHelperInvocation.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extShaderDemoteToHelperInvocation);
+      }
+
+      if (devExtensions.extRobustness2) {
+        enabledFeatures.extRobustness2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT;
+        enabledFeatures.extRobustness2.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extRobustness2);
+      }
+
+      if (devExtensions.extTransformFeedback) {
+        enabledFeatures.extTransformFeedback.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT;
+        enabledFeatures.extTransformFeedback.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extTransformFeedback);
+      }
+
+      if (devExtensions.extVertexAttributeDivisor.revision() >= 3) {
+        enabledFeatures.extVertexAttributeDivisor.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT;
+        enabledFeatures.extVertexAttributeDivisor.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extVertexAttributeDivisor);
+      }
+
+      if (devExtensions.khrBufferDeviceAddress) {
+        enabledFeatures.khrBufferDeviceAddress.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_KHR;
+        enabledFeatures.khrBufferDeviceAddress.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.khrBufferDeviceAddress);
+      }
+
+      if (devExtensions.khrTimelineSemaphore) {
+        enabledFeatures.khrTimelineSemaphore.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES_KHR;
+        enabledFeatures.khrTimelineSemaphore.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.khrTimelineSemaphore);
+      }
+    }
+
+
+    bool canRetryDeviceCreation(VkResult status) {
+      return status == VK_ERROR_INITIALIZATION_FAILED
+          || status == VK_ERROR_FEATURE_NOT_PRESENT
+          || status == VK_ERROR_EXTENSION_NOT_PRESENT
+          || status == VK_ERROR_UNKNOWN;
+    }
+
+
+    void sanitizeMemoryProperties(
+            VkPhysicalDeviceMemoryProperties& properties,
+            bool                             vortek) {
+      if (!properties.memoryHeapCount || properties.memoryHeapCount > VK_MAX_MEMORY_HEAPS
+       || !properties.memoryTypeCount || properties.memoryTypeCount > VK_MAX_MEMORY_TYPES)
+        throw DxvkError("DxvkAdapter: Invalid Vulkan memory heap or type count");
+
+      for (uint32_t i = 0; i < properties.memoryTypeCount; i++) {
+        if (properties.memoryTypes[i].heapIndex >= properties.memoryHeapCount)
+          throw DxvkError("DxvkAdapter: Invalid Vulkan memory type heap index");
+      }
+
+      constexpr VkMemoryHeapFlags knownFlags =
+        VK_MEMORY_HEAP_DEVICE_LOCAL_BIT | VK_MEMORY_HEAP_MULTI_INSTANCE_BIT;
+
+      for (uint32_t i = 0; i < properties.memoryHeapCount; i++) {
+        auto& flags = properties.memoryHeaps[i].flags;
+        if (flags & ~knownFlags) {
+          Logger::warn(str::format("DxvkAdapter: Invalid memory heap flags for heap ", i,
+            " (0x", std::hex, flags, ")"));
+          flags &= knownFlags;
+        }
+      }
+
+      // Vortek 11.2 copies two native heaps as 24 bytes. This includes
+      // both sizes, but can omit the flags of the second heap. Vulkan
+      // requires any heap used by a DEVICE_LOCAL type to be device local.
+      if (vortek && properties.memoryHeapCount == 2) {
+        for (uint32_t i = 0; i < properties.memoryTypeCount; i++) {
+          const auto& type = properties.memoryTypes[i];
+          if (type.propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+            properties.memoryHeaps[type.heapIndex].flags |= VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
+        }
+      }
+    }
+
+
+    VkResult tryCreateLogicalDevice(
+      const Rc<vk::InstanceFn>&                 vki,
+            VkPhysicalDevice                    handle,
+      const std::vector<VkDeviceQueueCreateInfo>& queueInfos,
+      const DxvkNameSet&                        extensionsEnabled,
+      const DxvkDeviceExtensions&               devExtensions,
+            DxvkDeviceFeatures&                 enabledFeatures,
+            bool                                includeShaderDrawParams,
+            bool                                useFeatures2InPNext,
+            VkDevice*                           outDevice) {
+      buildDeviceFeatureChain(enabledFeatures, devExtensions, includeShaderDrawParams);
+      DxvkNameList extensionNameList = extensionsEnabled.toNameList();
+
+      VkDeviceMemoryOverallocationCreateInfoAMD overallocInfo;
+      overallocInfo.sType = VK_STRUCTURE_TYPE_DEVICE_MEMORY_OVERALLOCATION_CREATE_INFO_AMD;
+      overallocInfo.pNext = nullptr;
+      overallocInfo.overallocationBehavior = VK_MEMORY_OVERALLOCATION_BEHAVIOR_ALLOWED_AMD;
+
+      VkDeviceCreateInfo info;
+      info.sType                   = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+      info.pNext                   = useFeatures2InPNext
+        ? static_cast<void*>(&enabledFeatures.core)
+        : enabledFeatures.core.pNext;
+      info.flags                   = 0;
+      info.queueCreateInfoCount    = queueInfos.size();
+      info.pQueueCreateInfos       = queueInfos.data();
+      info.enabledLayerCount       = 0;
+      info.ppEnabledLayerNames     = nullptr;
+      info.enabledExtensionCount   = extensionNameList.count();
+      info.ppEnabledExtensionNames = extensionNameList.names();
+      info.pEnabledFeatures        = !useFeatures2InPNext
+        ? &enabledFeatures.core.features
+        : nullptr;
+
+      if (devExtensions.amdMemoryOverallocationBehaviour)
+        overallocInfo.pNext = std::exchange(info.pNext, &overallocInfo);
+
+      *outDevice = VK_NULL_HANDLE;
+      return vki->vkCreateDevice(handle, &info, nullptr, outDevice);
+    }
+
+  }
+
   DxvkAdapter::DxvkAdapter(
     const Rc<vk::InstanceFn>& vki,
           VkPhysicalDevice    handle)
@@ -18,7 +237,10 @@ namespace dxvk {
     this->queryDeviceFeatures();
     this->queryDeviceQueues();
 
-    m_hasMemoryBudget = m_deviceExtensions.supports(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    // Vortek 11.2 serializes the VkDeviceSize budget arrays as byte arrays
+    // and synthesizes budget/usage for heap zero only.
+    m_hasMemoryBudget = !isVortekDevice(m_deviceInfo.core.properties)
+                    && m_deviceExtensions.supports(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
   }
 
 
@@ -36,7 +258,12 @@ namespace dxvk {
     memProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
     memProps.pNext = m_hasMemoryBudget ? &memBudget : nullptr;
 
-    m_vki->vkGetPhysicalDeviceMemoryProperties2(m_handle, &memProps);
+    if (m_hasMemoryBudget) {
+      m_vki->vkGetPhysicalDeviceMemoryProperties2(m_handle, &memProps);
+      sanitizeMemoryProperties(memProps.memoryProperties, false);
+    } else {
+      memProps.memoryProperties = memoryProperties();
+    }
 
     DxvkAdapterMemoryInfo info = { };
     info.heapCount = memProps.memoryProperties.memoryHeapCount;
@@ -58,8 +285,9 @@ namespace dxvk {
 
 
   VkPhysicalDeviceMemoryProperties DxvkAdapter::memoryProperties() const {
-    VkPhysicalDeviceMemoryProperties memoryProperties;
+    VkPhysicalDeviceMemoryProperties memoryProperties = { };
     m_vki->vkGetPhysicalDeviceMemoryProperties(m_handle, &memoryProperties);
+    sanitizeMemoryProperties(memoryProperties, isVortekDevice(m_deviceInfo.core.properties));
     return memoryProperties;
   }
 
@@ -326,7 +554,8 @@ namespace dxvk {
     // report belongs to us or to the driver. Passive and disabled
     // extensions keep their mode: nothing relies on them, so failing a
     // device over one would report nothing useful.
-    if (env::getEnvVar("DXVK_SAREK_STRICT") == "1") {
+    const bool strictMode = env::getEnvVar("DXVK_SAREK_STRICT") == "1";
+    if (strictMode) {
       Logger::warn("DxvkAdapter: Strict mode, optional extensions are required");
 
       for (auto* ext : devExtensionList) {
@@ -342,6 +571,25 @@ namespace dxvk {
           devExtensionList.data(),
           extensionsEnabled))
       throw DxvkError("DxvkAdapter: Failed to create device");
+
+    // Depth/stencil resolve requires render pass 2.
+    if (!devExtensions.khrCreateRenderPass2)
+      extensionsEnabled.disableExtension(devExtensions.khrDepthStencilResolve);
+
+    const bool isVortek = isVortekDevice(m_deviceInfo.core.properties);
+    if (isVortek) {
+      extensionsEnabled.disableExtension(devExtensions.extMemoryBudget);
+      Logger::info("DxvkAdapter: Vortek memory budget uses local allocation accounting");
+
+      // The Vortek 11.2 device-create serializer drops these feature structs.
+      for (DxvkExt* ext : { &devExtensions.extMemoryPriority, &devExtensions.extNonSeamlessCubeMap }) {
+        if (*ext && !m_extraExtensions.supports(ext->name())) {
+          Logger::warn(str::format("DxvkAdapter: Vortek cannot serialize the feature structure for ", ext->name()));
+          extensionsEnabled.disableExtension(*ext);
+        }
+      }
+      syncDisabledExtensionFeatures(enabledFeatures, devExtensions);
+    }
 
     // Enable additional extensions if necessary
     extensionsEnabled.merge(m_extraExtensions);
@@ -365,84 +613,6 @@ namespace dxvk {
     this->logFeatures(enabledFeatures);
     this->logDegradation(enabledFeatures);
 
-    // Create pNext chain for additional device features
-    enabledFeatures.core.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2_KHR;
-    enabledFeatures.core.pNext = nullptr;
-
-    enabledFeatures.shaderDrawParameters.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES;
-    enabledFeatures.shaderDrawParameters.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.shaderDrawParameters);
-
-    if (devExtensions.ext4444Formats) {
-      enabledFeatures.ext4444Formats.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_4444_FORMATS_FEATURES_EXT;
-      enabledFeatures.ext4444Formats.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.ext4444Formats);
-    }
-
-    if (devExtensions.extCustomBorderColor) {
-      enabledFeatures.extCustomBorderColor.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT;
-      enabledFeatures.extCustomBorderColor.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extCustomBorderColor);
-    }
-
-    if (devExtensions.extDepthClipEnable) {
-      enabledFeatures.extDepthClipEnable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT;
-      enabledFeatures.extDepthClipEnable.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extDepthClipEnable);
-    }
-
-    if (devExtensions.extExtendedDynamicState) {
-      enabledFeatures.extExtendedDynamicState.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT;
-      enabledFeatures.extExtendedDynamicState.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extExtendedDynamicState);
-    }
-
-    if (devExtensions.extHostQueryReset) {
-      enabledFeatures.extHostQueryReset.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES_EXT;
-      enabledFeatures.extHostQueryReset.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extHostQueryReset);
-    }
-
-    if (devExtensions.extMemoryPriority) {
-      enabledFeatures.extMemoryPriority.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PRIORITY_FEATURES_EXT;
-      enabledFeatures.extMemoryPriority.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extMemoryPriority);
-    }
-
-    if (devExtensions.extNonSeamlessCubeMap) {
-      enabledFeatures.extNonSeamlessCubeMap.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_NON_SEAMLESS_CUBE_MAP_FEATURES_EXT;
-      enabledFeatures.extNonSeamlessCubeMap.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extNonSeamlessCubeMap);
-    }
-
-    if (devExtensions.extShaderDemoteToHelperInvocation) {
-      enabledFeatures.extShaderDemoteToHelperInvocation.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES_EXT;
-      enabledFeatures.extShaderDemoteToHelperInvocation.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extShaderDemoteToHelperInvocation);
-    }
-
-    if (devExtensions.extRobustness2) {
-      enabledFeatures.extRobustness2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT;
-      enabledFeatures.extRobustness2.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extRobustness2);
-    }
-
-    if (devExtensions.extTransformFeedback) {
-      enabledFeatures.extTransformFeedback.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT;
-      enabledFeatures.extTransformFeedback.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extTransformFeedback);
-    }
-
-    if (devExtensions.extVertexAttributeDivisor.revision() >= 3) {
-      enabledFeatures.extVertexAttributeDivisor.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT;
-      enabledFeatures.extVertexAttributeDivisor.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extVertexAttributeDivisor);
-    }
-
-    if (devExtensions.khrBufferDeviceAddress) {
-      enabledFeatures.khrBufferDeviceAddress.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_KHR;
-      enabledFeatures.khrBufferDeviceAddress.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.khrBufferDeviceAddress);
-    }
-
-    if (devExtensions.khrTimelineSemaphore) {
-      enabledFeatures.khrTimelineSemaphore.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES_KHR;
-      enabledFeatures.khrTimelineSemaphore.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.khrTimelineSemaphore);
-    }
-
-    // Report the desired overallocation behaviour to the driver
-    VkDeviceMemoryOverallocationCreateInfoAMD overallocInfo;
-    overallocInfo.sType = VK_STRUCTURE_TYPE_DEVICE_MEMORY_OVERALLOCATION_CREATE_INFO_AMD;
-    overallocInfo.pNext = nullptr;
-    overallocInfo.overallocationBehavior = VK_MEMORY_OVERALLOCATION_BEHAVIOR_ALLOWED_AMD;
-
     // Create the requested queues
     float queuePriority = 1.0f;
     std::vector<VkDeviceQueueCreateInfo> queueInfos;
@@ -450,6 +620,9 @@ namespace dxvk {
     std::unordered_set<uint32_t> queueFamiliySet;
 
     DxvkAdapterQueueIndices queueFamilies = findQueueFamilies();
+    if (queueFamilies.graphics == VK_QUEUE_FAMILY_IGNORED)
+      throw DxvkError("DxvkAdapter: No graphics/compute queue family");
+
     queueFamiliySet.insert(queueFamilies.graphics);
     queueFamiliySet.insert(queueFamilies.transfer);
     this->logQueueFamilies(queueFamilies);
@@ -465,53 +638,125 @@ namespace dxvk {
       queueInfos.push_back(graphicsQueue);
     }
 
-    VkDeviceCreateInfo info;
-    info.sType                      = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-    info.pNext                      = enabledFeatures.core.pNext;
-    info.flags                      = 0;
-    info.queueCreateInfoCount       = queueInfos.size();
-    info.pQueueCreateInfos          = queueInfos.data();
-    info.enabledLayerCount          = 0;
-    info.ppEnabledLayerNames        = nullptr;
-    info.enabledExtensionCount      = extensionNameList.count();
-    info.ppEnabledExtensionNames    = extensionNameList.names();
-    info.pEnabledFeatures           = &enabledFeatures.core.features;
-
-    if (devExtensions.amdMemoryOverallocationBehaviour)
-      overallocInfo.pNext = std::exchange(info.pNext, &overallocInfo);
-
     VkDevice device = VK_NULL_HANDLE;
-    VkResult vr = m_vki->vkCreateDevice(m_handle, &info, nullptr, &device);
+    auto createWithState = [&] (const char* attempt, bool includeShaderDrawParams, bool useFeatures2) {
+      syncDisabledExtensionFeatures(enabledFeatures, devExtensions);
+      Logger::info(str::format("DxvkAdapter: Calling vkCreateDevice (", attempt, ")"));
+      if (isVortek)
+        this->logNameList(extensionsEnabled.toNameList());
 
-    if (vr != VK_SUCCESS && enableCudaInterop) {
-      // Enabling certain Vulkan extensions can cause device creation to fail on
-      // Nvidia drivers if a certain kernel module isn't loaded, but we cannot know
-      // that in advance since the extensions are reported as supported anyway.
-      Logger::err("DxvkAdapter: Failed to create device, retrying without CUDA interop extensions");
+      VkResult status = tryCreateLogicalDevice(
+        m_vki, m_handle, queueInfos, extensionsEnabled, devExtensions,
+        enabledFeatures, includeShaderDrawParams, useFeatures2, &device);
+      Logger::log(status == VK_SUCCESS ? LogLevel::Info : LogLevel::Warn,
+        str::format("DxvkAdapter: vkCreateDevice returned ", int32_t(status), " (", attempt, ")"));
+      return status;
+    };
 
+    VkResult vr = createWithState("initial", true, false);
+
+    if (canRetryDeviceCreation(vr) && enableCudaInterop && !strictMode) {
       extensionsEnabled.disableExtension(devExtensions.khrBufferDeviceAddress);
       extensionsEnabled.disableExtension(devExtensions.nvxBinaryImport);
       extensionsEnabled.disableExtension(devExtensions.nvxImageViewHandle);
+      vr = createWithState("without CUDA interop", true, false);
+    }
 
-      enabledFeatures.khrBufferDeviceAddress.bufferDeviceAddress = VK_FALSE;
+    if (canRetryDeviceCreation(vr) && isVortek && !strictMode) {
+      const DxvkDeviceExtensions baseExtensions = devExtensions;
+      const DxvkNameSet baseNameSet = extensionsEnabled;
+      const DxvkDeviceFeatures baseFeatures = enabledFeatures;
 
-      vk::removeStructFromPNextChain(&enabledFeatures.core.pNext,
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_KHR);
+      auto restoreBase = [&] {
+        devExtensions     = baseExtensions;
+        extensionsEnabled = baseNameSet;
+        enabledFeatures   = baseFeatures;
+      };
 
-      extensionNameList = extensionsEnabled.toNameList();
-      info.enabledExtensionCount      = extensionNameList.count();
-      info.ppEnabledExtensionNames    = extensionNameList.names();
+      vr = createWithState("Features2 root", true, true);
 
-      vr = m_vki->vkCreateDevice(m_handle, &info, nullptr, &device);
+      // DXBC vertex and instance ID handling can emit BaseVertex/BaseInstance.
+      const bool needsDrawParams = baseFeatures.shaderDrawParameters.shaderDrawParameters;
+      if (canRetryDeviceCreation(vr) && !needsDrawParams) {
+        restoreBase();
+        vr = createWithState("without shaderDrawParameters", false, false);
+      }
+
+      // Preserve core features and extensions requested by external providers.
+      const std::array<DxvkExt*, 10> retryExtensions = {{
+        &devExtensions.extHostQueryReset,
+        &devExtensions.extDepthClipEnable,
+        &devExtensions.khrTimelineSemaphore,
+        &devExtensions.khrDriverProperties,
+        &devExtensions.khrDepthStencilResolve,
+        &devExtensions.khrCreateRenderPass2,
+        &devExtensions.khrDrawIndirectCount,
+        &devExtensions.khrImageFormatList,
+        &devExtensions.khrSamplerMirrorClampToEdge,
+        &devExtensions.khrShaderFloatControls,
+      }};
+
+      for (auto* ext : retryExtensions) {
+        if (!canRetryDeviceCreation(vr))
+          break;
+
+        restoreBase();
+        if (!*ext || m_extraExtensions.supports(ext->name()))
+          continue;
+
+        const bool dropsDepthResolve = ext == &devExtensions.khrCreateRenderPass2
+                                    && bool(devExtensions.khrDepthStencilResolve);
+        if (dropsDepthResolve && m_extraExtensions.supports(devExtensions.khrDepthStencilResolve.name()))
+          continue;
+
+        extensionsEnabled.disableExtension(*ext);
+        if (dropsDepthResolve)
+          extensionsEnabled.disableExtension(devExtensions.khrDepthStencilResolve);
+
+        const std::string attempt = str::format("without ", ext->name(),
+          dropsDepthResolve ? " and dependent VK_KHR_depth_stencil_resolve" : "");
+        vr = createWithState(attempt.c_str(), true, false);
+      }
+
+      if (canRetryDeviceCreation(vr)) {
+        restoreBase();
+        for (auto* ext : retryExtensions) {
+          if (ext == &devExtensions.khrCreateRenderPass2 && devExtensions.khrDepthStencilResolve)
+            continue;
+          if (*ext && !m_extraExtensions.supports(ext->name()))
+            extensionsEnabled.disableExtension(*ext);
+        }
+
+        const auto names = extensionsEnabled.toNameList();
+        const bool swapchainOnly = names.count() == 1 && bool(devExtensions.khrSwapchain);
+        vr = createWithState(swapchainOnly ? "swapchain only" : "minimal Vortek extension set",
+          needsDrawParams, false);
+
+        if (vr == VK_ERROR_EXTENSION_NOT_PRESENT) {
+          Logger::warn(swapchainOnly
+            ? "DxvkAdapter: Vortek returned VK_ERROR_EXTENSION_NOT_PRESENT with only VK_KHR_swapchain requested. Check Vortek's native device extension list and result."
+            : "DxvkAdapter: Minimal Vortek attempt retained additional extensions. See the request list above.");
+        }
+      }
+
+      if (vr == VK_SUCCESS) {
+        Logger::info("Enabled device extensions after retry:");
+        this->logNameList(extensionsEnabled.toNameList());
+        this->logFeatures(enabledFeatures);
+        this->logDegradation(enabledFeatures);
+      }
     }
 
     if (vr != VK_SUCCESS)
-      throw DxvkError("DxvkAdapter: Failed to create device");
+      throw DxvkError(str::format("DxvkAdapter: Failed to create device (VkResult ", int32_t(vr), ")"));
 
+    if (isVortek) Logger::info("Vortek: create device objects begin");
     Rc<DxvkDevice> result = new DxvkDevice(instance, this,
       new vk::DeviceFn(m_vki, true, device),
       devExtensions, enabledFeatures);
+    if (isVortek) Logger::info("Vortek: device objects ready, initResources begin");
     result->initResources();
+    if (isVortek) Logger::info("Vortek: initResources submitted");
     return result;
   }
 
@@ -794,7 +1039,7 @@ namespace dxvk {
           VkQueueFlags          mask,
           VkQueueFlags          flags) const {
     for (uint32_t i = 0; i < m_queueFamilies.size(); i++) {
-      if ((m_queueFamilies[i].queueFlags & mask) == flags)
+      if (m_queueFamilies[i].queueCount && (m_queueFamilies[i].queueFlags & mask) == flags)
         return i;
     }
 
